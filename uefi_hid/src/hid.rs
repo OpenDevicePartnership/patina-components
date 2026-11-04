@@ -1,0 +1,72 @@
+//! HID controller driver.
+//!
+//! ## License
+//!
+//! Copyright (c) Microsoft Corporation.
+//!
+//! SPDX-License-Identifier: Apache-2.0
+//!
+use alloc::{boxed::Box, vec::Vec};
+use patina::component::service::uefi_services::{
+    controller_driver::{ControllerDriver, ControllerStateRef, StartContext, StopContext, SupportedContext},
+    protocol::ProtocolError,
+};
+
+use crate::{
+    HidServices,
+    hid_io::{HidReportReceiver, ReceiverFactory, UefiHidIo, protocol::HidIoProtocol},
+    keyboard::KeyboardHidHandler,
+    pointer::PointerHidHandler,
+};
+
+/// Controller driver that consumes HidIo and publishes UEFI input protocols.
+pub struct HidDriver {
+    services: HidServices,
+}
+
+impl HidDriver {
+    /// Creates a HID controller driver using the supplied UEFI services.
+    pub fn new(services: HidServices) -> Self {
+        Self { services }
+    }
+
+    fn new_receiver_factories(&self, controller: ControllerStateRef<Self>) -> Vec<ReceiverFactory> {
+        let services = self.services;
+        alloc::vec![
+            Box::new(move |handle, hid_io| {
+                Ok(PointerHidHandler::new(services, handle, hid_io, controller)? as Box<dyn HidReportReceiver>)
+            }),
+            Box::new(move |handle, hid_io| {
+                Ok(KeyboardHidHandler::new(services, handle, hid_io, controller)? as Box<dyn HidReportReceiver>)
+            }),
+        ]
+    }
+}
+
+impl ControllerDriver for HidDriver {
+    type Protocol = HidIoProtocol;
+    type State = UefiHidIo;
+
+    fn supported(&self, _context: &SupportedContext<'_, Self>) -> Result<(), ProtocolError> {
+        // ControllerDriver confirms that HID IO protocol is supported for this controller, so no further checks are
+        // needed here. We could read and process the report descriptor to determine support for the specific HID
+        // devices, but reading the report descriptor requires interaction with the endpoint which should be avoided
+        // in supported(). That check is performed implicitly during start() when the report descriptor is read and
+        // processed.
+        Ok(())
+    }
+
+    fn start(&self, context: &StartContext<'_, Self>) -> Result<Self::State, ProtocolError> {
+        UefiHidIo::new(
+            self.services,
+            context.state_ref(),
+            context.protocol(),
+            self.new_receiver_factories(context.state_ref()),
+        )
+        .map_err(ProtocolError::from)
+    }
+
+    fn stop(&self, context: &StopContext<'_, Self>, state: &mut Self::State) -> Result<(), ProtocolError> {
+        state.shutdown(context.protocol()).map_err(ProtocolError::from)
+    }
+}
