@@ -10,6 +10,11 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 pub(crate) mod absolute_pointer;
+mod fallback;
+mod finger;
+mod mouse;
+mod touchpad;
+mod touchscreen;
 
 use alloc::{
     boxed::Box,
@@ -21,7 +26,7 @@ use core::ptr::NonNull;
 use r_efi::protocols;
 
 use hidparser::{
-    ReportDescriptor, ReportField, VariableField,
+    CollectionId, FieldAccessError, ReportField, VariableField,
     report_data_types::{ReportId, Usage},
 };
 
@@ -51,207 +56,256 @@ const BUTTON_MIN: u32 = 0x00090001;
 const BUTTON_MAX: u32 = 0x00090020;
 const DIGITIZER_SWITCH_MIN: u32 = 0x000d0042;
 const DIGITIZER_SWITCH_MAX: u32 = 0x000d0046;
+const DIGITIZER_TIP_SWITCH: u32 = DIGITIZER_SWITCH_MIN;
+const DIGITIZER_FINGER: u32 = 0x000d0022;
+const DIGITIZER_CONTACT_IDENTIFIER: u32 = 0x000d0051;
 const DIGITIZER_CONTACT_COUNT: u32 = 0x000d0054;
 
 // Number of points on the X/Y axis for this implementation.
 const AXIS_RESOLUTION: u64 = 1024;
 const CENTER: u64 = AXIS_RESOLUTION / 2;
 
-/// Pointer processing and protocol state protected by the handler's single TPL_NOTIFY mutex.
-pub(crate) struct PointerState {
-    processor: PointerProcessor,
-    absolute_pointer: Option<NonNull<AbsolutePointerFfi>>,
-}
-
-impl PointerState {
-    fn new(processor: PointerProcessor) -> Self {
-        Self { processor, absolute_pointer: None }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.processor.reset();
-    }
-}
-
-// Defines a report and the fields of interest within it.
-#[derive(Default)]
-struct PointerInputReportSpec {
-    report_id: Option<ReportId>,
-    report_size: usize,
-    relevant_fields: Vec<VariableField>,
-}
-
-// Defines counters for determining how many contact points need to be handled
-#[derive(Default, Clone)]
-struct UsageUpdateCounter {
-    x: usize,
-    y: usize,
-    z: usize,
-    button: usize,
-    switch: usize,
-}
-
-// Core pointer data processing logic, independent of UEFI boot services.
-pub(crate) struct PointerProcessor {
-    input_reports: BTreeMap<Option<ReportId>, PointerInputReportSpec>,
-    pub(crate) supported_usages: BTreeSet<Usage>,
-    report_id_present: bool,
+/// Mutable pointer state updated during report processing.
+#[derive(Debug)]
+pub(crate) struct CursorState {
     pub(crate) state_changed: bool,
     pub(crate) current_state: protocols::absolute_pointer::State,
-    contact_count: Option<usize>,
 }
 
-impl PointerProcessor {
-    // Creates a new processor with empty report maps and centered input state.
+impl CursorState {
+    // Creates a new CursorState centered at the default position.
     fn new() -> Self {
-        let mut processor = Self {
-            input_reports: BTreeMap::new(),
-            supported_usages: BTreeSet::new(),
-            report_id_present: false,
-            state_changed: false,
-            current_state: Default::default(),
-            contact_count: None,
-        };
-        processor.reset();
-        processor
+        let mut state = Self { state_changed: false, current_state: Default::default() };
+        state.reset();
+        state
     }
 
-    /// Resets input state without discarding descriptor configuration.
-    fn reset(&mut self) {
+    /// Resets the pointer state to the default values.
+    pub(crate) fn reset(&mut self) {
         self.current_state = Default::default();
         self.current_state.current_x = CENTER;
         self.current_state.current_y = CENTER;
         self.state_changed = false;
-        self.contact_count = None;
     }
 
     // Helper routine that handles projecting relative and absolute axis reports onto the fixed
     // absolute report axis that this driver produces.
-    fn resolve_axis(current_value: u64, field: &VariableField, report: &[u8]) -> Option<u64> {
+    fn resolve_axis(current_value: u64, field: &VariableField, value: i64) -> Option<u64> {
         if field.attributes.relative {
-            let new_value = current_value as i64 + field.field_value(report)?;
+            let new_value = current_value as i64 + value;
             Some(new_value.clamp(0, AXIS_RESOLUTION as i64) as u64)
         } else {
-            let mut new_value = field.field_value(report)?;
+            let mut new_value = value;
             new_value = new_value.checked_sub(i32::from(field.logical_minimum) as i64)?;
             new_value = (new_value * AXIS_RESOLUTION as i64 * 1000) / (field.field_range()? as i64 * 1000);
             Some(new_value.clamp(0, AXIS_RESOLUTION as i64) as u64)
         }
     }
 
-    // Updates the axis value from the given report field and returns whether it changed.
-    fn axis_handler(state: &mut protocols::absolute_pointer::State, field: &VariableField, report: &[u8]) -> bool {
+    // Updates the axis value from the given report field.
+    fn axis_handler(&mut self, field: &VariableField, value: i64) {
         let current_value = match field.usage.into() {
-            GENERIC_DESKTOP_X => &mut state.current_x,
-            GENERIC_DESKTOP_Y => &mut state.current_y,
-            GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => &mut state.current_z,
-            _ => return false,
+            GENERIC_DESKTOP_X => &mut self.current_state.current_x,
+            GENERIC_DESKTOP_Y => &mut self.current_state.current_y,
+            GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => &mut self.current_state.current_z,
+            _ => return,
         };
-        if let Some(new_value) = Self::resolve_axis(*current_value, field, report)
+        if let Some(new_value) = Self::resolve_axis(*current_value, field, value)
             && *current_value != new_value
         {
             *current_value = new_value;
-            return true;
+            self.state_changed = true;
         }
-        false
     }
 
-    // Updates button state from the given report field and returns whether it changed.
-    fn button_handler(state: &mut protocols::absolute_pointer::State, field: &VariableField, report: &[u8]) -> bool {
-        let shift = match field.usage.into() {
-            x @ BUTTON_MIN..=BUTTON_MAX => x - BUTTON_MIN,
-            x @ DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => x - DIGITIZER_SWITCH_MIN,
-            _ => return false,
+    fn apply_buttons(&mut self, buttons: u32) {
+        if buttons != self.current_state.active_buttons {
+            self.current_state.active_buttons = buttons;
+            self.state_changed = true;
+        }
+    }
+}
+
+/// Pointer processing and protocol state protected by the handler's single TPL_NOTIFY mutex.
+pub(crate) struct PointerContext {
+    pub(crate) processor: PointerProcessor,
+    pub(crate) cursor_state: CursorState,
+    absolute_pointer: Option<NonNull<AbsolutePointerFfi>>,
+}
+
+impl PointerContext {
+    fn new(processor: PointerProcessor) -> Self {
+        Self { processor, cursor_state: CursorState::new(), absolute_pointer: None }
+    }
+
+    fn process_report(&mut self, report: &[u8]) {
+        self.processor.process_report(report, &mut self.cursor_state);
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.processor.reset(&mut self.cursor_state);
+    }
+}
+
+enum ReportHandler {
+    Axis,
+    Button,
+    ContactCount,
+    ContactIdentifier,
+}
+
+// Maps a given HID report field to a routine that handles input from it.
+struct PointerInputFieldHandler {
+    field: VariableField,
+    report_handler: ReportHandler,
+}
+
+struct PointerInputSource {
+    fields: Vec<PointerInputFieldHandler>,
+    fingers: Vec<finger::FingerInputCollection>,
+}
+
+enum PointerTlcHandler {
+    Fallback(fallback::FallbackHandler),
+    Mouse(mouse::MouseHandler),
+    Touchscreen(touchscreen::TouchscreenHandler),
+    Touchpad(touchpad::TouchpadHandler),
+}
+
+impl PointerTlcHandler {
+    fn merge(&mut self, other: Self) {
+        match (self, other) {
+            (Self::Fallback(handler), Self::Fallback(other)) => handler.merge(other),
+            (Self::Mouse(handler), Self::Mouse(other)) => handler.merge(other),
+            (Self::Touchscreen(handler), Self::Touchscreen(other)) => handler.merge(other),
+            (Self::Touchpad(handler), Self::Touchpad(other)) => handler.merge(other),
+            _ => unreachable!("a collection has one top-level application kind"),
+        }
+    }
+
+    #[cfg(test)]
+    fn source_mut(&mut self, report_id: Option<ReportId>) -> Option<&mut PointerInputSource> {
+        match self {
+            Self::Touchscreen(handler) => handler.source_mut(report_id),
+            Self::Touchpad(handler) => handler.source_mut(report_id),
+            Self::Fallback(_) | Self::Mouse(_) => None,
+        }
+    }
+
+    fn process(
+        &mut self,
+        report_id: Option<ReportId>,
+        report: &[u8],
+        state: &mut CursorState,
+    ) -> Result<(), FieldAccessError> {
+        match self {
+            Self::Mouse(handler) => handler.process(report_id, report, state),
+            Self::Touchscreen(handler) => handler.process(report_id, report, state),
+            Self::Touchpad(handler) => handler.process(report_id, report, state),
+            Self::Fallback(handler) => handler.process(report_id, report, state),
+        }
+    }
+
+    fn active_buttons(&self) -> u32 {
+        match self {
+            Self::Mouse(handler) => handler.active_buttons(),
+            Self::Touchscreen(handler) => handler.active_buttons(),
+            Self::Touchpad(handler) => handler.active_buttons(),
+            Self::Fallback(handler) => handler.active_buttons(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Mouse(handler) => handler.reset(),
+            Self::Touchscreen(handler) => handler.reset(),
+            Self::Touchpad(handler) => handler.reset(),
+            Self::Fallback(handler) => handler.reset(),
+        }
+    }
+}
+
+// Core pointer data processing logic, independent of UEFI boot services.
+pub(crate) struct PointerProcessor {
+    input_reports: BTreeMap<Option<ReportId>, BTreeSet<Option<CollectionId>>>,
+    handlers: BTreeMap<Option<CollectionId>, PointerTlcHandler>,
+    pub(crate) advertised_usages: BTreeSet<Usage>,
+    report_id_present: bool,
+}
+
+impl PointerProcessor {
+    // Creates a new processor with empty report maps.
+    fn new() -> Self {
+        Self {
+            input_reports: BTreeMap::new(),
+            handlers: BTreeMap::new(),
+            advertised_usages: BTreeSet::new(),
+            report_id_present: false,
+        }
+    }
+
+    fn register_source<'a>(
+        &mut self,
+        kind: CollectionKind,
+        collection_id: Option<CollectionId>,
+        report_id: Option<ReportId>,
+        fields: impl IntoIterator<Item = &'a ReportField>,
+    ) {
+        let handler = match kind {
+            CollectionKind::Mouse => mouse::MouseHandler::register(report_id, fields, &mut self.advertised_usages)
+                .map(PointerTlcHandler::Mouse),
+            CollectionKind::Touchscreen => {
+                touchscreen::TouchscreenHandler::register(report_id, fields, &mut self.advertised_usages)
+                    .map(PointerTlcHandler::Touchscreen)
+            }
+            CollectionKind::Touchpad => {
+                touchpad::TouchpadHandler::register(report_id, fields, &mut self.advertised_usages)
+                    .map(PointerTlcHandler::Touchpad)
+            }
+            CollectionKind::Keyboard | CollectionKind::Other => {
+                fallback::FallbackHandler::register(report_id, fields, &mut self.advertised_usages)
+                    .map(PointerTlcHandler::Fallback)
+            }
         };
-
-        if let Some(button_value) = field.field_value(report) {
-            let button_value = button_value as u32;
-
-            if shift > u32::BITS {
-                return false;
-            }
-            let button_value = button_value << shift;
-
-            let new_buttons = state.active_buttons
-                & !(1 << shift) // zero the relevant bit in the button state field.
-                | button_value; // or in the current button state into that bit position.
-
-            if new_buttons != state.active_buttons {
-                state.active_buttons = new_buttons;
-                return true;
-            }
-        }
-        false
-    }
-
-    // Updates the contact count from the given report field.
-    fn contact_count_handler(contact_count: &mut Option<usize>, field: &VariableField, report: &[u8]) {
-        if let Some(value) = field.field_value(report) {
-            if let Ok(value) = usize::try_from(value) {
-                *contact_count = Some(value);
+        if let Some(handler) = handler {
+            self.input_reports.entry(report_id).or_default().insert(collection_id);
+            if let Some(existing) = self.handlers.get_mut(&collection_id) {
+                existing.merge(handler);
             } else {
-                log::debug!("Ignoring negative contact_count: {}", value);
+                self.handlers.insert(collection_id, handler);
+            }
+            if matches!(kind, CollectionKind::Keyboard | CollectionKind::Other) {
+                log::info!(
+                    "Using fallback pointer handler for collection {:?}, report ID {:?}",
+                    collection_id,
+                    report_id
+                );
             }
         }
     }
 
-    // Parses a report descriptor and registers relevant fields.
-    fn process_descriptor(&mut self, descriptor: ReportDescriptor) -> Result<(), EfiError> {
-        let multiple_reports = descriptor.input_reports.len() > 1;
-        log::trace!("pointer::process_descriptor: {:?} input report(s) in descriptor", descriptor.input_reports.len(),);
-
-        for report in &descriptor.input_reports {
-            let mut report_data = PointerInputReportSpec { report_id: report.report_id, ..Default::default() };
-
-            self.report_id_present = report.report_id.is_some();
-
-            if multiple_reports && !self.report_id_present {
-                return Err(EfiError::DeviceError);
-            }
-
-            report_data.report_size = report.size_in_bits.div_ceil(8);
-
-            for field in &report.fields {
-                if let ReportField::Variable(field) = field {
-                    let insert_first = match field.usage.into() {
-                        // Contact count is processed first to ensure that if counters are present, we can enforce
-                        // them when processing the rest of the fields in the report.
-                        DIGITIZER_CONTACT_COUNT => true,
-                        GENERIC_DESKTOP_X
-                        | GENERIC_DESKTOP_Y
-                        | GENERIC_DESKTOP_Z
-                        | GENERIC_DESKTOP_WHEEL
-                        | BUTTON_MIN..=BUTTON_MAX
-                        | DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => false,
-                        _ => continue,
-                    };
-                    if insert_first {
-                        report_data.relevant_fields.insert(0, field.clone());
-                    } else {
-                        report_data.relevant_fields.push(field.clone());
-                    }
-                    self.supported_usages.insert(field.usage);
-                }
-            }
-
-            if !report_data.relevant_fields.is_empty() {
-                self.input_reports.insert(report_data.report_id, report_data);
-            }
+    // Compiles borrowed collection plans into owned pointer-specific decoding metadata.
+    fn process_routing(&mut self, routing: &DescriptorRouting<'_>) -> Result<(), EfiError> {
+        self.report_id_present = routing.application_input_reports.keys().any(|(_, id)| id.is_some());
+        if self.report_id_present && routing.application_input_reports.keys().any(|(_, id)| id.is_none()) {
+            return Err(EfiError::DeviceError);
         }
-        if !self.input_reports.is_empty() {
-            log::trace!(
-                "pointer::process_descriptor: {:?} usable report(s) with {:?} supported usage(s)",
-                self.input_reports.len(),
-                self.supported_usages.len(),
-            );
-            Ok(())
-        } else {
-            Err(EfiError::Unsupported)
+        for (&(collection_id, report_id), plan) in &routing.application_input_reports {
+            self.register_source(plan.kind, Some(collection_id), report_id, plan.fields.iter().copied());
         }
+        if self.input_reports.is_empty() {
+            return Err(EfiError::Unsupported);
+        }
+        log::trace!(
+            "pointer::process_routing: {:?} usable report(s) with {:?} advertised usage(s)",
+            self.input_reports.len(),
+            self.advertised_usages.len(),
+        );
+        Ok(())
     }
 
     // Processes an incoming HID report and updates pointer state.
-    fn process_report(&mut self, report: &[u8]) {
+    fn process_report(&mut self, report: &[u8], state: &mut CursorState) {
         if report.is_empty() {
             return;
         }
@@ -263,54 +317,45 @@ impl PointerProcessor {
             false => (None, &report[0..]),
         };
 
-        if report.is_empty() {
+        let Some(collections) = self.input_reports.get(&report_id) else {
             return;
-        }
-
-        if let Some(report_data) = self.input_reports.get(&report_id) {
-            self.contact_count = None;
-            let mut counters = UsageUpdateCounter::default();
-
-            if report.len() != report_data.report_size {
+        };
+        for &collection_id in collections {
+            let Some(handler) = self.handlers.get_mut(&collection_id) else { continue };
+            if let Err(error) = handler.process(report_id, report, state) {
                 log::trace!(
-                    "receive_report: unexpected report length for report_id: {:?}. expected {:?}, actual {:?}",
+                    "receive_report: discarding collection {:?} from report_id {:?} with invalid field: {:?}",
+                    collection_id,
                     report_id,
-                    report_data.report_size,
-                    report.len()
+                    error
                 );
             }
-
-            for field in &report_data.relevant_fields {
-                let counter = match field.usage.into() {
-                    DIGITIZER_CONTACT_COUNT => None,
-                    GENERIC_DESKTOP_X => Some(&mut counters.x),
-                    GENERIC_DESKTOP_Y => Some(&mut counters.y),
-                    GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => Some(&mut counters.z),
-                    BUTTON_MIN..=BUTTON_MAX => Some(&mut counters.button),
-                    DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => Some(&mut counters.switch),
-                    _ => continue,
-                };
-
-                if let Some(counter) = counter {
-                    if self.contact_count.is_some_and(|c| *counter >= c) {
-                        continue;
-                    }
-                    *counter += 1;
-                }
-
-                match field.usage.into() {
-                    DIGITIZER_CONTACT_COUNT => Self::contact_count_handler(&mut self.contact_count, field, report),
-                    GENERIC_DESKTOP_X | GENERIC_DESKTOP_Y | GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => {
-                        self.state_changed |= Self::axis_handler(&mut self.current_state, field, report);
-                    }
-                    BUTTON_MIN..=BUTTON_MAX | DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => {
-                        self.state_changed |= Self::button_handler(&mut self.current_state, field, report);
-                    }
-                    _ => continue,
-                }
-            }
         }
+        let buttons = self.handlers.values().fold(0, |buttons, handler| buttons | handler.active_buttons());
+        state.apply_buttons(buttons);
     }
+
+    fn reset(&mut self, state: &mut CursorState) {
+        for handler in self.handlers.values_mut() {
+            handler.reset();
+        }
+        state.reset();
+    }
+}
+
+fn button_field_value(field: &VariableField, value: Option<i64>) -> Option<(u32, u32)> {
+    let usage = u32::from(field.usage);
+    let shift = match usage {
+        BUTTON_MIN..=BUTTON_MAX => usage - BUTTON_MIN,
+        DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => usage - DIGITIZER_SWITCH_MIN,
+        _ => return None,
+    };
+    if shift >= u32::BITS {
+        return None;
+    }
+    let value = value?;
+    let mask = 1u32 << shift;
+    Some((mask, if value != 0 { mask } else { 0 }))
 }
 
 /// Pointer HID handler that processes reports and produces UEFI AbsolutePointer state.
@@ -320,7 +365,7 @@ impl PointerProcessor {
 /// Only shared references are formed after publication, and the mutex is released before protocol or event services.
 pub struct PointerHidHandler {
     services: HidServices,
-    pub(crate) state: TplMutex<PointerState, Service<dyn TplServices>>,
+    pub(crate) state: TplMutex<PointerContext, Service<dyn TplServices>>,
 }
 
 fn with_pointer<R>(
@@ -341,12 +386,12 @@ impl PointerHidHandler {
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
     ) -> Result<Box<Self>, EfiError> {
         let mut processor = PointerProcessor::new();
-        let descriptor =
-            routing.descriptor_for(&[CollectionKind::Mouse, CollectionKind::Touchscreen, CollectionKind::Touchpad]);
-        processor.process_descriptor(descriptor)?;
+        processor.process_routing(routing)?;
 
-        let handler =
-            Box::new(Self { state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerState::new(processor)), services });
+        let handler = Box::new(Self {
+            state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor)),
+            services,
+        });
         if let Err(status) = handler.install_protocol_interface(controller_ref) {
             if let Err(error) = handler.uninstall_protocol_interface(controller) {
                 log::error!("PointerHidHandler::new: failed initialization cleanup: {error:x?}");
@@ -394,7 +439,7 @@ impl HidReportReceiver for PointerHidHandler {
     fn receive_report(&self, report: &[u8], _hid_io: &dyn HidIo) {
         log::trace!("pointer::receive_report: {:?} bytes", report.len());
         match self.state.checked_lock() {
-            Ok(mut state) => state.processor.process_report(report),
+            Ok(mut state) => state.process_report(report),
             Err(error) => log::error!("pointer::receive_report: cannot lock pointer state: {error}"),
         }
     }
@@ -404,11 +449,10 @@ impl HidReportReceiver for PointerHidHandler {
 }
 
 #[cfg(test)]
-pub(crate) mod test {
-    use core::ptr::NonNull;
+mod test {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hidparser::{
-        ReportDescriptor, ReportField, VariableField,
+        VariableField,
         report_data_types::{ReportAttributes, Usage},
     };
     use r_efi::efi;
@@ -432,7 +476,7 @@ pub(crate) mod test {
             assert_eq!(harness.start(), efi::Status::SUCCESS);
             let handler = Box::new(PointerHidHandler {
                 services,
-                state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerState::new(processor)),
+                state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor)),
             });
             let root = NonNull::from(handler.as_ref());
             harness.replace_receivers(alloc::vec![handler]);
@@ -466,7 +510,6 @@ pub(crate) mod test {
         }
     }
 
-    // Creates an absolute VariableField at the given bit range with the given usage.
     fn absolute_field(usage: u32, bits: core::ops::Range<u32>, logical_max: i32) -> VariableField {
         VariableField {
             bits,
@@ -490,28 +533,645 @@ pub(crate) mod test {
         }
     }
 
-    // Builds a minimal ReportDescriptor with the given fields, no report ID.
-    fn descriptor_with_fields(fields: Vec<ReportField>, size_in_bits: usize) -> ReportDescriptor {
-        ReportDescriptor {
-            input_reports: alloc::vec![hidparser::Report { report_id: None, size_in_bits, fields }],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
+    fn processor_from_descriptor(bytes: &[u8]) -> Result<PointerProcessor, efi::Status> {
+        let descriptor = hidparser::parse_report_descriptor(bytes).map_err(|_| efi::Status::DEVICE_ERROR)?;
+        let routing = DescriptorRouting::new(&descriptor);
+        let mut processor = PointerProcessor::new();
+        processor.process_routing(&routing)?;
+        Ok(processor)
+    }
+
+    fn composite_processor() -> PointerProcessor {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x75, 0x08,       // REPORT_SIZE (8)
+            0x95, 0x01,       // REPORT_COUNT (1)
+            0x15, 0x00,       // LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, // LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x15, 0x81,       //   LOGICAL_MINIMUM (-127)
+            0x25, 0x7f,       //   LOGICAL_MAXIMUM (127)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x06,       //   INPUT (Data,Var,Rel)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x05, 0x09,       //   USAGE_PAGE (Button)
+            0x09, 0x01,       //   USAGE (Button 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x85, 0x03,       //   REPORT_ID (3)
+            0x09, 0x02,       //   USAGE (Button 2)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //   USAGE (Tip Switch)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x05,       // USAGE (Touch Pad)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x02,       //   REPORT_ID (2)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x09,       //   USAGE_PAGE (Button)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x01,       //   USAGE (Button 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let descriptor = hidparser::parse_report_descriptor(DESCRIPTOR).unwrap();
+        let routing = DescriptorRouting::new(&descriptor);
+        let mut processor = PointerProcessor::new();
+        processor.process_routing(&routing).unwrap();
+        processor
+    }
+
+    #[test]
+    fn fallback_handles_pointer_fields_in_keyboard_and_unclassified_collections() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x06,       // USAGE (Keyboard)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x81,       //   LOGICAL_MINIMUM (-127)
+            0x25, 0x7f,       //   LOGICAL_MAXIMUM (127)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x06,       //   INPUT (Data,Var,Rel)
+            0x05, 0x09,       //   USAGE_PAGE (Button)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x01,       //   USAGE (Button 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x06, 0x00, 0xff, // USAGE_PAGE (Vendor Defined 0xff00)
+            0x09, 0x01,       // USAGE (Vendor Usage 1)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x81,       //   LOGICAL_MINIMUM (-127)
+            0x25, 0x7f,       //   LOGICAL_MAXIMUM (127)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x31,       //   USAGE (Y)
+            0x81, 0x06,       //   INPUT (Data,Var,Rel)
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //   USAGE (Tip Switch)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        assert!(processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_X)));
+        assert!(processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)));
+        assert!(processor.advertised_usages.contains(&Usage::from(BUTTON_MIN)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_TIP_SWITCH)));
+
+        let mut state = CursorState::new();
+        processor.process_report(&[5, 1, 253, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.current_y, CENTER - 3);
+        assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    fn touchscreen_processor() -> PointerProcessor {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x09, 0x51,       //     USAGE (Contact Identifier)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x31,       //     USAGE (Y)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x09, 0x51,       //     USAGE (Contact Identifier)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x31,       //     USAGE (Y)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0xc0,             // END_COLLECTION
+        ];
+        processor_from_descriptor(DESCRIPTOR).unwrap()
+    }
+
+    fn touchpad_processor() -> PointerProcessor {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x05,       // USAGE (Touch Pad)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x25, 0x0a,       //     LOGICAL_MAXIMUM (10)
+            0x09, 0x51,       //     USAGE (Contact Identifier)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x26, 0xff, 0x07, //     LOGICAL_MAXIMUM (2047)
+            0x75, 0x10,       //     REPORT_SIZE (16)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x31,       //     USAGE (Y)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x09, 0x30,       //   USAGE (X), outside Finger
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x09,       //   USAGE_PAGE (Button)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x75, 0x01,       //   REPORT_SIZE (1)
+            0x09, 0x01,       //   USAGE (Button 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        processor_from_descriptor(DESCRIPTOR).unwrap()
+    }
+
+    #[test]
+    fn shared_report_keeps_contact_counts_and_buttons_collection_local() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+
+        // An idle touchscreen must not suppress the mouse fields in the same payload.
+        processor.process_report(&[1, 6, 1, 0, 255, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 6);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        // Mouse release and touchscreen press hand off the same output button without an output change.
+        state.state_changed = false;
+        processor.process_report(&[1, 0, 0, 1, 129, 1], &mut state);
+        assert_eq!(state.current_state.current_x, 518);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+        state.state_changed = false;
+        processor.process_report(&[1, 0, 0, 1, 129, 1], &mut state);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn touchscreen_keeps_primary_contact_by_identifier_across_slots() {
+        let mut processor = touchscreen_processor();
+        let mut state = CursorState::new();
+
+        processor.process_report(&[1, 2, 1, 7, 64, 32, 1, 9, 192, 160], &mut state);
+        assert_eq!(state.current_state.current_x, 257);
+        assert_eq!(state.current_state.current_y, 128);
+        state.state_changed = false;
+
+        // Contact 7 moved from the first Finger collection to the second.
+        processor.process_report(&[1, 2, 1, 9, 10, 20, 1, 7, 200, 210], &mut state);
+        assert_eq!(state.current_state.current_x, 803);
+        assert_eq!(state.current_state.current_y, 843);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(state.state_changed);
+
+        // When the primary is released, choose the remaining active contact.
+        processor.process_report(&[1, 1, 1, 9, 50, 60, 0, 7, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 200);
+        assert_eq!(state.current_state.current_y, 240);
+        assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    #[test]
+    fn touchscreen_without_contact_identifier_selects_first_active_contact() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0xc0,             // END_COLLECTION
+        ];
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
+
+        processor.process_report(&[0, 0, 1, 180], &mut state);
+        assert_eq!(state.current_state.current_x, 722);
+
+        // Without an identifier, the previously selected slot is not retained.
+        processor.process_report(&[1, 64, 1, 180], &mut state);
+        assert_eq!(state.current_state.current_x, 257);
+    }
+
+    #[test]
+    fn touchscreen_uses_first_position_when_contact_reports_touch_and_center() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x75, 0x08,       //     REPORT_SIZE (8)
+            0x95, 0x01,       //     REPORT_COUNT (1)
+            0x15, 0x00,       //     LOGICAL_MINIMUM (0)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x09, 0x51,       //     USAGE (Contact Identifier)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x95, 0x02,       //     REPORT_COUNT (2)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x31,       //     USAGE (Y)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x0d,       //     USAGE_PAGE (Digitizers)
+            0x09, 0x48,       //     USAGE (Width)
+            0x09, 0x49,       //     USAGE (Height)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
+
+        processor.process_report(&[1, 1, 7, 64, 200, 32, 220, 8, 9, 1], &mut state);
+        assert_eq!(state.current_state.current_x, 257);
+        assert_eq!(state.current_state.current_y, 128);
+
+        state.state_changed = false;
+        processor.process_report(&[1, 1, 7, 64, 180, 32, 210, 8, 9, 1], &mut state);
+        assert!(!state.state_changed);
+
+        processor.process_report(&[1, 1, 7, 120, 180, 100, 210, 8, 9, 1], &mut state);
+        assert_eq!(state.current_state.current_x, 481);
+        assert_eq!(state.current_state.current_y, 401);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn touchpad_converts_primary_contact_motion_and_preserves_physical_buttons() {
+        let mut processor = touchpad_processor();
+        assert!(processor.advertised_usages.contains(&Usage::from(BUTTON_MIN)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_TIP_SWITCH)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_IDENTIFIER)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_COUNT)));
+        let mut state = CursorState::new();
+
+        // Establish a baseline; the tip switch alone is not a mouse button.
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.current_y, CENTER);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(!state.state_changed);
+
+        // Scaling positions before subtracting allows small raw movements to cross output units.
+        processor.process_report(&[1, 1, 1, 7, 0xe9, 0x03, 0xe9, 0x03, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.current_y, CENTER);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 1, 1, 7, 0xea, 0x03, 0xea, 0x03, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+        assert_eq!(state.current_state.current_y, CENTER + 1);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(state.state_changed);
+
+        // Reversing across a scaled position boundary immediately reverses the output movement.
+        state.state_changed = false;
+        processor.process_report(&[1, 1, 1, 7, 0xe9, 0x03, 0xe9, 0x03, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert!(state.state_changed);
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+
+        // A replacement contact establishes a fresh baseline rather than jumping to its position.
+        state.state_changed = false;
+        processor.process_report(&[1, 1, 1, 8, 0xdc, 0x05, 0xdc, 0x05, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 1, 1, 8, 0xde, 0x05, 0xde, 0x05, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+
+        // Lifting the finger clears its baseline and does not leave a button held.
+        processor.process_report(&[1, 1, 0, 8, 0xde, 0x05, 0xde, 0x05, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+        state.state_changed = false;
+        processor.process_report(&[1, 1, 1, 8, 0, 0, 0, 0, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 0, 1, 8, 0xff, 0x07, 0xff, 0x07, 0xff, 0x07, 0], &mut state);
+        processor.process_report(&[1, 1, 1, 8, 0, 0, 0, 0, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn touchpad_rejects_invalid_and_short_reports_without_state_changes() {
+        let mut processor = touchpad_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 0], &mut state);
+        state.state_changed = false;
+
+        // Contact ID 200 exceeds this field's logical maximum; the whole report, including its button, is rejected.
+        processor.process_report(&[1, 1, 1, 200, 0xdc, 0x05, 0xdc, 0x05, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(!state.state_changed);
+
+        // A truncated report is rejected without touching the baseline.
+        processor.process_report(&[1, 1, 1, 7], &mut state);
+        assert!(!state.state_changed);
+
+        // Trailing bytes beyond the descriptor are ignored; motion continues from the last accepted frame.
+        processor.process_report(&[1, 1, 1, 7, 0xea, 0x03, 0xea, 0x03, 0xff, 0x07, 0, 0xaa, 0xbb], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+        assert_eq!(state.current_state.current_y, CENTER + 1);
+
+        processor.reset(&mut state);
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.current_y, CENTER);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn touchpad_null_tip_switch_resets_baseline_without_releasing_null_button() {
+        let mut processor = touchpad_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        for source in
+            processor.handlers.values_mut().filter_map(|handler| handler.source_mut(Some(ReportId::from(1u32))))
+        {
+            for field in &mut source.fields {
+                if u32::from(field.field.usage) == BUTTON_MIN {
+                    field.field.logical_maximum = 0.into();
+                    field.field.attributes.null_state = true;
+                }
+            }
+            for finger in &mut source.fingers {
+                for field in &mut finger.fields {
+                    if u32::from(field.field.usage) == DIGITIZER_TIP_SWITCH {
+                        field.field.logical_maximum = 0.into();
+                        field.field.attributes.null_state = true;
+                    }
+                }
+            }
         }
+
+        state.state_changed = false;
+        processor.process_report(&[1, 1, 1, 7, 0xea, 0x03, 0xea, 0x03, 0xff, 0x07, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.current_y, CENTER);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn invalid_later_tlc_does_not_discard_earlier_tlc_update() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 5, 0, 0, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.active_buttons, 0);
+        state.state_changed = false;
+
+        // The mouse is valid, but the touchscreen Tip Switch exceeds its logical maximum.
+        processor.process_report(&[1, 7, 0, 0, 0, 2], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 12);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn invalid_earlier_tlc_does_not_block_later_tlc_update() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 5, 0, 0, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        state.state_changed = false;
+
+        let collections = processor.input_reports.get(&Some(ReportId::from(1u32))).unwrap();
+        assert!(collections.iter().any(|id| matches!(processor.handlers.get(id), Some(PointerTlcHandler::Mouse(_)))));
+        assert!(
+            collections.iter().any(|id| matches!(processor.handlers.get(id), Some(PointerTlcHandler::Touchscreen(_))))
+        );
+        // The mouse button is invalid, so its valid X field must not apply; the touchscreen is valid.
+        processor.process_report(&[1, 7, 2, 0, 0, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn truncated_later_tlc_does_not_discard_earlier_tlc_update() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 5, 0, 0, 0, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.active_buttons, 1);
+        state.state_changed = false;
+
+        // Only the mouse fields are present; the touchscreen retains its previous button state.
+        processor.process_report(&[1, 7, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 12);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn touchscreen_ignores_finger_slots_beyond_contact_count() {
+        let mut processor = touchscreen_processor();
+        let mut state = CursorState::new();
+
+        // A contact in the second Finger slot is ignored when Contact Count is one.
+        processor.process_report(&[1, 1, 0, 0, 0, 0, 1, 9, 180, 90], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.current_y, CENTER);
+        assert_eq!(state.current_state.active_buttons, 0);
+
+        // With two valid slots, both contacts are processed.
+        processor.process_report(&[1, 2, 1, 7, 64, 32, 1, 9, 180, 90], &mut state);
+        assert_eq!(state.current_state.current_x, 257);
+        assert_eq!(state.current_state.current_y, 128);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        state.state_changed = false;
+        // A release in the valid first slot is applied; the still-active second slot is ignored.
+        processor.process_report(&[1, 1, 0, 7, 64, 32, 1, 9, 180, 90], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn touchscreen_discards_short_report_without_partial_updates() {
+        let mut processor = touchscreen_processor();
+        let mut state = CursorState::new();
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_IDENTIFIER)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_COUNT)));
+        processor.process_report(&[1, 1, 1, 7, 64, 32, 0, 0, 0, 0], &mut state);
+        let prior_x = state.current_state.current_x;
+        let prior_y = state.current_state.current_y;
+        assert_eq!(state.current_state.active_buttons, 1);
+        state.state_changed = false;
+
+        // Although the first Finger's Tip Switch and Contact Identifier fit, the report is too short.
+        processor.process_report(&[1, 1, 0, 7, 200], &mut state);
+        assert_eq!(state.current_state.current_x, prior_x);
+        assert_eq!(state.current_state.current_y, prior_y);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn touchscreen_keeps_primary_when_its_finger_is_truncated() {
+        let mut processor = touchscreen_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 2, 0, 0, 0, 0, 1, 9, 180, 90], &mut state);
+        state.state_changed = false;
+
+        // A short report that looks like a different primary contact is ignored entirely.
+        processor.process_report(&[1, 2, 1, 5, 10, 20], &mut state);
+        assert_eq!(state.current_state.current_x, 722);
+        assert_eq!(state.current_state.current_y, 361);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn separate_reports_share_position_and_combine_held_buttons() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[2, 128, 1], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        processor.process_report(&[1, 5, 0, 0, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        processor.process_report(&[1, 0, 1, 0, 0, 0], &mut state);
+        state.state_changed = false;
+        processor.process_report(&[2, 129, 0], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER + 5);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+        processor.process_report(&[2, 129, 0], &mut state);
+        assert!(!state.state_changed);
+
+        processor.process_report(&[3, 1], &mut state);
+        assert_eq!(state.current_state.active_buttons, 3);
+        processor.process_report(&[1, 0, 0, 0, 0, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 2);
+        processor.process_report(&[3, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn reset_discards_all_source_state_before_reports_resume() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 0, 1, 1, 255, 1], &mut state);
+        processor.process_report(&[2, 128, 1], &mut state);
+        processor.process_report(&[3, 1], &mut state);
+        processor.reset(&mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert!(!state.state_changed);
+
+        processor.process_report(&[3, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(!state.state_changed);
     }
 
     fn receiver_for_test(services: HidServices) -> TestPointer {
-        let mut processor = PointerProcessor::new();
-        processor
-            .process_descriptor(descriptor_with_fields(
-                alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-                8,
-            ))
-            .unwrap();
-        let receiver = TestPointer::with_processor(services, processor);
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let receiver = TestPointer::with_processor(services, processor_from_descriptor(DESCRIPTOR).unwrap());
         receiver.install_protocol_interface(receiver.controller_ref()).unwrap();
         receiver
     }
@@ -531,20 +1191,26 @@ pub(crate) mod test {
         });
         let receiver = receiver_for_test(services);
         receiver.receive_report(&[128], &crate::hid_io::MockHidIo::new());
-        assert!(receiver.state.checked_lock().expect("test state lock must be available").processor.state_changed);
+        assert!(receiver.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed);
         let context =
             receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer.unwrap();
         let protocol = context.cast::<protocols::absolute_pointer::Protocol>().as_ptr();
         // SAFETY: the installed protocol is the first field of the live, ControllerDriver-owned context.
         assert_eq!(unsafe { ((*protocol).reset)(protocol, false) }, efi::Status::SUCCESS);
-        assert!(!receiver.state.checked_lock().expect("test state lock must be available").processor.state_changed);
+        assert!(!receiver.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed);
         assert_eq!(
             receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer,
             Some(context)
         );
         receiver.receive_report(&[0], &crate::hid_io::MockHidIo::new());
         assert_eq!(
-            receiver.state.checked_lock().expect("test state lock must be available").processor.current_state.current_x,
+            receiver
+                .state
+                .checked_lock()
+                .expect("test state lock must be available")
+                .cursor_state
+                .current_state
+                .current_x,
             0
         );
         drop(receiver);
@@ -636,408 +1302,420 @@ pub(crate) mod test {
         assert_eq!(receiver.harness.stop(), efi::Status::SUCCESS);
     }
 
-    // --- PointerProcessor handler tests ---
+    // --- CursorState handler tests ---
 
     #[test]
     fn reset_sets_center_and_clears_state() {
-        let mut state = PointerProcessor::new();
+        let mut state = CursorState::new();
         state.current_state.current_x = 100;
         state.state_changed = true;
-        state.contact_count = Some(5);
-
         state.reset();
 
         assert_eq!(state.current_state.current_x, CENTER);
         assert_eq!(state.current_state.current_y, CENTER);
         assert!(!state.state_changed);
-        assert_eq!(state.contact_count, None);
+        assert_eq!(state.current_state.active_buttons, 0);
     }
 
     #[test]
     fn axis_handler_updates_absolute_x() {
-        let mut state = PointerProcessor::new();
+        let mut state = CursorState::new();
         // 8-bit field at bits 0..8, logical range 0..255
         let field = absolute_field(GENERIC_DESKTOP_X, 0..8, 255);
         // Report value 128 → projects to 514 on 0..1024 axis (128/255 * 1024 ≈ 514)
-        let report = [128u8];
 
-        assert!(PointerProcessor::axis_handler(&mut state.current_state, &field, &report));
+        state.axis_handler(&field, 128);
+
+        assert!(state.state_changed);
         assert_eq!(state.current_state.current_x, 514);
     }
 
     #[test]
     fn axis_handler_updates_absolute_y() {
-        let mut state = PointerProcessor::new();
+        let mut state = CursorState::new();
         let field = absolute_field(GENERIC_DESKTOP_Y, 0..8, 255);
-        let report = [0u8];
 
-        assert!(PointerProcessor::axis_handler(&mut state.current_state, &field, &report));
+        state.axis_handler(&field, 0);
+
+        assert!(state.state_changed);
         assert_eq!(state.current_state.current_y, 0);
     }
 
     #[test]
     fn axis_handler_updates_relative_z() {
-        let mut state = PointerProcessor::new();
+        let mut state = CursorState::new();
         // 8-bit signed relative field, range -127..127
         let field = relative_field(GENERIC_DESKTOP_Z, 0..8, -127, 127);
         // Report value 10 (relative)
-        let report = [10u8];
 
-        assert!(PointerProcessor::axis_handler(&mut state.current_state, &field, &report));
+        state.axis_handler(&field, 10);
+
+        assert!(state.state_changed);
         assert_eq!(state.current_state.current_z, 10);
     }
 
     #[test]
     fn same_value_does_not_set_state_changed() {
-        let mut state = PointerProcessor::new();
+        let mut state = CursorState::new();
         let field = absolute_field(GENERIC_DESKTOP_X, 0..8, 255);
         // Value that maps to CENTER (512)
-        let report = [128u8];
-        assert!(PointerProcessor::axis_handler(&mut state.current_state, &field, &report));
+        state.axis_handler(&field, 128);
+        assert!(state.state_changed);
 
-        // Send the same value again.
-        assert!(!PointerProcessor::axis_handler(&mut state.current_state, &field, &report));
+        // Reset flag and send same value again.
+        state.state_changed = false;
+        state.axis_handler(&field, 128);
+        assert!(!state.state_changed);
     }
 
-    #[test]
-    fn button_handler_sets_button_bit() {
-        let mut state = PointerProcessor::new();
-        // Button 1 (usage 0x00090001): 1-bit field at bit 0
-        let field = absolute_field(BUTTON_MIN, 0..1, 1);
-        let report = [0x01u8];
-
-        assert!(PointerProcessor::button_handler(&mut state.current_state, &field, &report));
-        assert_eq!(state.current_state.active_buttons, 1);
-    }
+    // --- routing and report-processing tests ---
 
     #[test]
-    fn button_handler_clears_button_bit() {
-        let mut state = PointerProcessor::new();
-        state.current_state.active_buttons = 1;
-        let field = absolute_field(BUTTON_MIN, 0..1, 1);
-        let report = [0x00u8];
-
-        assert!(PointerProcessor::button_handler(&mut state.current_state, &field, &report));
-        assert_eq!(state.current_state.active_buttons, 0);
-    }
-
-    #[test]
-    fn contact_count_handler_sets_contact_count() {
-        let mut state = PointerProcessor::new();
-        let field = absolute_field(DIGITIZER_CONTACT_COUNT, 0..8, 255);
-        let report = [3u8];
-
-        PointerProcessor::contact_count_handler(&mut state.contact_count, &field, &report);
-
-        assert_eq!(state.contact_count, Some(3));
-    }
-
-    // --- process_descriptor tests ---
-
-    #[test]
-    fn process_descriptor_with_x_and_y_succeeds() {
-        let mut processor = PointerProcessor::new();
-
-        let fields = alloc::vec![
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255)),
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_Y, 8..16, 255)),
+    fn routing_selects_xy_fields_from_finger_collection() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x04,       //   REPORT_COUNT (4)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x09, 0x31,       //   USAGE (Y)
+            0x09, 0x32,       //     USAGE (Z)
+            0x09, 0x38,       //     USAGE (Wheel)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0xc0,             // END_COLLECTION
         ];
-        let descriptor = descriptor_with_fields(fields, 16);
-
-        assert_eq!(processor.process_descriptor(descriptor), Ok(()));
-        assert!(processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_X)));
-        assert!(processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)));
+        let processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        assert!(processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_X)));
+        assert!(processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Z)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_WHEEL)));
         assert_eq!(processor.input_reports.len(), 1);
     }
 
     #[test]
-    fn process_descriptor_with_no_relevant_fields_returns_unsupported() {
-        let mut processor = PointerProcessor::new();
-
-        let descriptor = descriptor_with_fields(alloc::vec![], 0);
-
-        assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::Unsupported));
-    }
-
-    #[test]
-    fn process_descriptor_places_contact_count_first() {
-        let mut processor = PointerProcessor::new();
-
-        let fields = alloc::vec![
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255)),
-            ReportField::Variable(absolute_field(DIGITIZER_CONTACT_COUNT, 8..16, 255)),
+    fn mouse_ignores_digitizer_contact_fields() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x09, 0x51,       //   USAGE (Contact Identifier)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
         ];
-        let descriptor = descriptor_with_fields(fields, 16);
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
 
-        processor.process_descriptor(descriptor).unwrap();
-
-        let report_data = processor.input_reports.values().next().unwrap();
-        let first_usage: u32 = report_data.relevant_fields[0].usage.into();
-        assert_eq!(first_usage, DIGITIZER_CONTACT_COUNT);
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_IDENTIFIER)));
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_COUNT)));
+        processor.process_report(&[5], &mut state);
+        assert!(state.state_changed);
+        assert_ne!(state.current_state.current_x, CENTER);
     }
 
     #[test]
-    fn process_descriptor_multiple_reports_without_ids_returns_error() {
-        let mut processor = PointerProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: alloc::vec![
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-                },
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_Y, 0..8, 255))],
-                },
-            ],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
-        };
-        assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
-    }
-
-    #[test]
-    fn process_descriptor_ignores_array_fields() {
-        let mut processor = PointerProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: alloc::vec![hidparser::Report {
-                report_id: None,
-                size_in_bits: 8,
-                fields: alloc::vec![ReportField::Array(hidparser::ArrayField { bits: 0..8, ..Default::default() })],
-            }],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
-        };
-        // No relevant variable fields → UNSUPPORTED
-        assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::Unsupported));
-    }
-
-    #[test]
-    fn process_descriptor_with_button_and_switch_fields() {
-        let mut processor = PointerProcessor::new();
-        let fields = alloc::vec![
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255)),
-            ReportField::Variable(absolute_field(BUTTON_MIN, 8..9, 1)),
-            ReportField::Variable(absolute_field(DIGITIZER_SWITCH_MIN, 9..10, 1)),
+    fn touchscreen_ignores_contact_identifier_outside_finger_collection() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x05, 0x0d,       //     USAGE_PAGE (Digitizers)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x09, 0x51,       //   USAGE (Contact Identifier), outside Finger
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
         ];
-        let descriptor = descriptor_with_fields(fields, 10);
-        assert_eq!(processor.process_descriptor(descriptor), Ok(()));
-        assert!(processor.supported_usages.contains(&Usage::from(BUTTON_MIN)));
-        assert!(processor.supported_usages.contains(&Usage::from(DIGITIZER_SWITCH_MIN)));
-    }
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
 
-    // --- process_report tests ---
-
-    #[test]
-    fn process_report_empty_report_is_no_op() {
-        let mut processor = PointerProcessor::new();
-        let fields = alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))];
-        let descriptor = descriptor_with_fields(fields, 8);
-        processor.process_descriptor(descriptor).unwrap();
-
-        processor.process_report(&[]);
-        assert!(!processor.state_changed);
+        assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_CONTACT_IDENTIFIER)));
+        // The report omits the unused source-wide Contact Identifier field.
+        processor.process_report(&[1, 64], &mut state);
+        assert_ne!(state.current_state.current_x, CENTER);
     }
 
     #[test]
-    fn process_report_updates_pointer_state() {
-        let mut processor = PointerProcessor::new();
-        let fields = alloc::vec![
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255)),
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_Y, 8..16, 255)),
-            ReportField::Variable(absolute_field(BUTTON_MIN, 16..17, 1)),
-            ReportField::Variable(absolute_field(DIGITIZER_SWITCH_MIN + 1, 17..18, 1)),
+    fn touchscreen_finger_ignores_switches_other_than_tip_switch() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x44,       //     USAGE (Barrel Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0xc0,             // END_COLLECTION
         ];
-        let descriptor = descriptor_with_fields(fields, 18);
-        processor.process_descriptor(descriptor).unwrap();
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
 
-        processor.process_report(&[128, 64, 3]);
-        assert!(processor.state_changed);
-        assert_ne!(processor.current_state.current_x, CENTER);
-        assert_eq!(processor.current_state.active_buttons, 3);
-
-        processor.state_changed = false;
-        processor.process_report(&[128, 64, 0]);
-        assert_eq!(processor.current_state.active_buttons, 0);
-        assert!(processor.state_changed);
-    }
-
-    #[test]
-    fn process_report_latches_changes_across_fields_and_reports() {
-        let mut processor = PointerProcessor::new();
-        processor
-            .process_descriptor(descriptor_with_fields(
-                alloc::vec![
-                    ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255)),
-                    ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 8..16, 255)),
-                ],
-                16,
-            ))
-            .unwrap();
-        processor.current_state.current_x = 0;
-
-        processor.process_report(&[255, 0]);
-        assert_eq!(processor.current_state.current_x, 0);
-        assert!(processor.state_changed);
-
-        processor.process_report(&[0, 0]);
-        assert!(processor.state_changed);
-    }
-
-    #[test]
-    fn process_report_unregistered_report_id_is_ignored() {
-        let report_id = hidparser::report_data_types::ReportId::from(&[0x01][..]);
-        let mut processor = PointerProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: alloc::vec![hidparser::Report {
-                report_id: Some(report_id),
-                size_in_bits: 8,
-                fields: alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-            }],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
-        };
-        processor.process_descriptor(descriptor).unwrap();
-
-        // Report with wrong report ID (0x02)
-        processor.process_report(&[0x02, 128]);
-        assert!(!processor.state_changed);
-    }
-
-    #[test]
-    fn process_report_report_length_mismatch_still_processes() {
-        let mut processor = PointerProcessor::new();
-        let fields = alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))];
-        let descriptor = descriptor_with_fields(fields, 8);
-        processor.process_descriptor(descriptor).unwrap();
-
-        // Send 2 bytes when only 1 expected — should still process
-        processor.process_report(&[128, 0]);
-        assert!(processor.state_changed);
-    }
-
-    #[test]
-    fn process_report_contact_count_limits_axis_updates() {
-        let mut processor = PointerProcessor::new();
-        // Two X fields and a contact count field
-        let fields = alloc::vec![
-            ReportField::Variable(absolute_field(DIGITIZER_CONTACT_COUNT, 0..8, 255)),
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 8..16, 255)),
-            ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 16..24, 255)),
-        ];
-        let descriptor = descriptor_with_fields(fields, 24);
-        processor.process_descriptor(descriptor).unwrap();
-
-        // Contact count = 1 → only first X field should be processed
-        processor.process_report(&[1, 200, 50]);
-        assert!(processor.state_changed);
-        assert_eq!(processor.current_state.current_x, AXIS_RESOLUTION * 200 / 255);
-
-        processor.process_report(&[0, 50, 250]);
-        assert_eq!(processor.current_state.current_x, AXIS_RESOLUTION * 200 / 255);
-
-        processor.process_report(&[2, 50, 250]);
-        assert_eq!(processor.current_state.current_x, AXIS_RESOLUTION * 250 / 255);
-    }
-
-    #[test]
-    fn process_report_with_report_id_strips_id_byte() {
-        let report_id = hidparser::report_data_types::ReportId::from(&[0x01][..]);
-        let mut processor = PointerProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: alloc::vec![hidparser::Report {
-                report_id: Some(report_id),
-                size_in_bits: 8,
-                fields: alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-            }],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
-        };
-        processor.process_descriptor(descriptor).unwrap();
-
-        // Report with correct report ID (0x01) + data
-        processor.process_report(&[0x01, 200]);
-        assert!(processor.state_changed);
-    }
-
-    #[test]
-    fn process_report_with_report_id_and_empty_data_is_no_op() {
-        let report_id = hidparser::report_data_types::ReportId::from(&[0x01][..]);
-        let mut processor = PointerProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: alloc::vec![hidparser::Report {
-                report_id: Some(report_id),
-                size_in_bits: 8,
-                fields: alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-            }],
-            output_reports: alloc::vec![],
-            bad_input_reports: alloc::vec![],
-            bad_output_reports: alloc::vec![],
-            features: alloc::vec![],
-            bad_features: alloc::vec![],
-            collections: alloc::vec![],
-        };
-        processor.process_descriptor(descriptor).unwrap();
-
-        // Only report ID byte, no data
-        processor.process_report(&[0x01]);
-        assert!(!processor.state_changed);
-    }
-
-    #[test]
-    fn axis_handler_ignores_unknown_usage() {
-        let mut state = PointerProcessor::new();
-        // Usage that's not X, Y, Z, or Wheel
-        let field = absolute_field(0x00010099, 0..8, 255);
-        assert!(!PointerProcessor::axis_handler(&mut state.current_state, &field, &[128]));
-    }
-
-    #[test]
-    fn axis_handler_wheel_updates_z() {
-        let mut state = PointerProcessor::new();
-        let field = relative_field(GENERIC_DESKTOP_WHEEL, 0..8, -127, 127);
-        assert!(PointerProcessor::axis_handler(&mut state.current_state, &field, &[5]));
-        assert_eq!(state.current_state.current_z, 5);
-    }
-
-    #[test]
-    fn button_handler_digitizer_switch_sets_bit() {
-        let mut state = PointerProcessor::new();
-        let field = absolute_field(DIGITIZER_SWITCH_MIN, 0..1, 1);
-        assert!(PointerProcessor::button_handler(&mut state.current_state, &field, &[0x01]));
+        assert!(!processor.advertised_usages.contains(&Usage::from(0x000d0044)));
+        processor.process_report(&[0, 1], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        processor.process_report(&[1, 0], &mut state);
         assert_eq!(state.current_state.active_buttons, 1);
     }
 
     #[test]
-    fn button_handler_ignores_unknown_usage() {
-        let mut state = PointerProcessor::new();
-        let field = absolute_field(0x00990001, 0..1, 1);
-        assert!(!PointerProcessor::button_handler(&mut state.current_state, &field, &[0x01]));
+    fn routing_without_relevant_variable_fields_returns_unsupported() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x05, 0xff,       //   USAGE_PAGE (Vendor Defined)
+            0x09, 0x01,       //   USAGE (Vendor Usage 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        assert_eq!(processor_from_descriptor(DESCRIPTOR).err(), Some(efi::Status::UNSUPPORTED));
     }
 
     #[test]
-    fn button_handler_shift_exceeding_u32_bits_is_ignored() {
-        let mut state = PointerProcessor::new();
+    fn routing_rejects_mixed_report_id_presence() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        assert_eq!(processor_from_descriptor(DESCRIPTOR).err(), Some(efi::Status::DEVICE_ERROR));
+    }
+
+    #[test]
+    fn routing_ignores_array_fields() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x00,       //   INPUT (Data,Array,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        assert_eq!(processor_from_descriptor(DESCRIPTOR).err(), Some(efi::Status::UNSUPPORTED));
+    }
+
+    #[test]
+    fn routing_registers_button_and_digitizer_switch_fields() {
+        let processor = composite_processor();
+        assert!(processor.advertised_usages.contains(&Usage::from(BUTTON_MIN)));
+        assert!(processor.advertised_usages.contains(&Usage::from(DIGITIZER_SWITCH_MIN)));
+    }
+
+    #[test]
+    fn process_report_empty_report_is_no_op() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[], &mut state);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn process_report_updates_pointer_and_strips_report_id() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 1, 0, 0, 0, 0], &mut state);
+        assert!(state.state_changed);
+        assert_eq!(state.current_state.current_x, CENTER + 1);
+    }
+
+    #[test]
+    fn process_report_latches_changes_across_fields_and_reports() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x02,       //   REPORT_COUNT (2)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x30,       //   USAGE (X)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        let mut state = CursorState::new();
+        state.current_state.current_x = 0;
+
+        processor.process_report(&[255, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 0);
+        assert!(state.state_changed);
+
+        processor.process_report(&[0, 0], &mut state);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn process_report_ignores_unregistered_report_id() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[4, 128], &mut state);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn process_report_discards_short_report() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[2, 1, 1], &mut state);
+        let prior_x = state.current_state.current_x;
+        assert_eq!(state.current_state.active_buttons, 1);
+        state.state_changed = false;
+
+        // X fits, but the report is shorter than the descriptor and is ignored.
+        processor.process_report(&[2, 128], &mut state);
+        assert!(!state.state_changed);
+        assert_eq!(state.current_state.current_x, prior_x);
+        assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    #[test]
+    fn process_report_long_report_with_all_fields_is_processed() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[2, 0, 1, 0xaa, 0x55], &mut state);
+        assert!(state.state_changed);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    #[test]
+    fn touchscreen_ignores_non_finger_axes() {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, 0x04,       // USAGE (Touch Screen)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x95, 0x02,       //   REPORT_COUNT (2)
+            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
+            0x09, 0x30,       //   USAGE (X)
+            0x09, 0x30,       //   USAGE (X)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let mut processor = processor_from_descriptor(DESCRIPTOR).unwrap();
+        assert!(!processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_X)));
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 1, 200, 50], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn process_report_with_report_id_and_no_data_is_no_op() {
+        let mut processor = composite_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[2], &mut state);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn axis_handler_ignores_unknown_usage() {
+        let mut state = CursorState::new();
+        // Usage that's not X, Y, Z, or Wheel
+        let field = absolute_field(0x00010099, 0..8, 255);
+        state.axis_handler(&field, 128);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn axis_handler_wheel_updates_z() {
+        let mut state = CursorState::new();
+        let field = relative_field(GENERIC_DESKTOP_WHEEL, 0..8, -127, 127);
+        state.axis_handler(&field, 5);
+        assert!(state.state_changed);
+        assert_eq!(state.current_state.current_z, 5);
+    }
+
+    #[test]
+    fn button_field_value_handles_button_and_digitizer_switch() {
+        let field = absolute_field(DIGITIZER_SWITCH_MIN, 0..1, 1);
+        assert_eq!(button_field_value(&field, Some(1)), Some((1, 1)));
+
+        let field = absolute_field(BUTTON_MIN + 1, 0..1, 1);
+        assert_eq!(button_field_value(&field, Some(0)), Some((2, 0)));
+    }
+
+    #[test]
+    fn button_field_value_ignores_unknown_usage() {
+        let field = absolute_field(0x00990001, 0..1, 1);
+        assert_eq!(button_field_value(&field, Some(1)), None);
+    }
+
+    #[test]
+    fn button_field_value_ignores_usages_beyond_supported_buttons() {
         // BUTTON_MAX has a shift of BUTTON_MAX - BUTTON_MIN which could be large
         let field = absolute_field(BUTTON_MIN + 33, 0..1, 1);
-        assert!(!PointerProcessor::button_handler(&mut state.current_state, &field, &[0x01]));
+        assert_eq!(button_field_value(&field, Some(1)), None);
     }
 }
