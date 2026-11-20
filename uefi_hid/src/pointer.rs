@@ -40,6 +40,7 @@ use crate::{
 };
 
 use self::absolute_pointer::AbsolutePointerFfi;
+use crate::descriptor::{CollectionKind, DescriptorRouting};
 
 // Usages supported by this module.
 const GENERIC_DESKTOP_X: u32 = 0x00010030;
@@ -336,11 +337,12 @@ impl PointerHidHandler {
     pub(crate) fn new(
         services: HidServices,
         controller: Handle,
-        hid_io: &dyn HidIo,
+        routing: &DescriptorRouting<'_>,
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
     ) -> Result<Box<Self>, EfiError> {
         let mut processor = PointerProcessor::new();
-        let descriptor = hid_io.get_report_descriptor()?;
+        let descriptor =
+            routing.descriptor_for(&[CollectionKind::Mouse, CollectionKind::Touchscreen, CollectionKind::Touchpad]);
         processor.process_descriptor(descriptor)?;
 
         let handler =
@@ -600,15 +602,13 @@ pub(crate) mod test {
                 }
             });
         });
-        let mut hid_io = crate::hid_io::MockHidIo::new();
-        hid_io.expect_get_report_descriptor().returning(|| {
-            Ok(descriptor_with_fields(
-                alloc::vec![ReportField::Variable(absolute_field(GENERIC_DESKTOP_X, 0..8, 255))],
-                8,
-            ))
-        });
+        // Mouse application collection with one absolute 8-bit X field.
+        const MOUSE_X_DESCRIPTOR: [u8; 20] =
+            [0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x30, 0x15, 0, 0x26, 0xff, 0, 0x75, 8, 0x95, 1, 0x81, 2, 0xc0];
+        let descriptor = hidparser::parse_report_descriptor(&MOUSE_X_DESCRIPTOR).unwrap();
+        let routing = DescriptorRouting::new(&descriptor);
         let result =
-            PointerHidHandler::new(services, crate::test_stubs::test_handle(2), &hid_io, fixture.controller_ref());
+            PointerHidHandler::new(services, crate::test_stubs::test_handle(2), &routing, fixture.controller_ref());
         assert!(matches!(result, Err(EfiError::AccessDenied)));
         assert_eq!(closes.get(), 2);
     }

@@ -25,7 +25,7 @@ pub fn hid_io_stub() -> &'static mut HidIoProtocol {
     ) -> efi::Status {
         // SAFETY: report_descriptor_size is a valid pointer provided by the caller in the test stub.
         unsafe { *report_descriptor_size = 0 };
-        efi::Status::BUFFER_TOO_SMALL
+        efi::Status::SUCCESS
     }
     unsafe extern "efiapi" fn get_report(
         _this: *const HidIoProtocol,

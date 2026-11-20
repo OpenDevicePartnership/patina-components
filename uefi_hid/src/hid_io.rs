@@ -42,6 +42,7 @@ use r_efi::efi;
 use self::protocol::HID_IO_PROTOCOL_GUID;
 use self::protocol::HidIoProtocol;
 use crate::HidServices;
+use crate::descriptor::DescriptorRouting;
 use hidparser::ReportDescriptor;
 use patina::{
     component::service::{
@@ -71,8 +72,10 @@ pub trait HidReportReceiver: Any {
 /// Factory function that creates a fully initialized HidReportReceiver for a controller.
 ///
 /// Returns the receiver on success, or an error if the device is not supported
-/// by this receiver type (e.g. wrong report descriptor).
-pub type ReceiverFactory = Box<dyn FnOnce(Handle, &dyn HidIo) -> Result<Box<dyn HidReportReceiver>, EfiError>>;
+/// by this receiver type (e.g. wrong report descriptor). Each factory borrows the same
+/// pre-parsed descriptor routing; receivers must own any metadata needed after initialization.
+pub type ReceiverFactory =
+    Box<dyn FnOnce(Handle, &dyn HidIo, &DescriptorRouting<'_>) -> Result<Box<dyn HidReportReceiver>, EfiError>>;
 
 /// Receiver-facing interface for interacting with a HID device.
 ///
@@ -221,6 +224,8 @@ impl UefiHidIo {
     }
 
     /// Initializes receivers and callbacks while ControllerDriver holds the controller's HidIo usage.
+    ///
+    /// Reads and parses the report descriptor once and shares the resulting routing with every receiver factory.
     pub(crate) fn new(
         services: HidServices,
         controller: ControllerStateRef<crate::hid::HidDriver>,
@@ -230,9 +235,11 @@ impl UefiHidIo {
         let report_queue = ManuallyDrop::new(Box::new(ReportQueue::new(services, controller)));
         let mut device = Self { report_queue };
         let initialize = (|| {
+            let descriptor = hid_io.get_report_descriptor()?;
+            let routing = DescriptorRouting::new(&descriptor);
             let receivers: Vec<_> = receiver_factories
                 .into_iter()
-                .filter_map(|factory| factory(controller.controller(), hid_io).ok())
+                .filter_map(|factory| factory(controller.controller(), hid_io, &routing).ok())
                 .collect();
             if receivers.is_empty() {
                 return Err(EfiError::Unsupported);
@@ -454,7 +461,24 @@ pub(crate) mod test {
             assert_eq!(harness.start(), efi::Status::UNSUPPORTED);
             assert!(harness.driver.controllers().is_empty());
             assert_eq!(harness.closes.get(), attempt);
+            assert_eq!(source.descriptor_reads.get(), attempt);
         }
+    }
+
+    #[test]
+    fn start_reads_descriptor_once_and_shares_routing_with_factories() {
+        let source = Source::new(false);
+        let harness = managed(&source, false, false);
+        assert_eq!(harness.start(), efi::Status::SUCCESS);
+        assert_eq!(source.descriptor_reads.get(), 1);
+        harness
+            .driver
+            .with_shared_state(test_handle(2), |state| {
+                assert!(state.receiver::<crate::pointer::PointerHidHandler>().is_some());
+                assert!(state.receiver::<crate::keyboard::KeyboardHidHandler>().is_none());
+            })
+            .unwrap();
+        assert_eq!(harness.stop(), efi::Status::SUCCESS);
     }
 
     #[test]
@@ -542,10 +566,12 @@ pub(crate) mod test {
         let source = Source::new(false);
         let harness = managed(&source, false, false);
         assert_eq!(harness.start(), efi::Status::SUCCESS);
-        let factory: ReceiverFactory = Box::new(|_, _| Ok(Box::new(mock_receiver())));
+        let factory: ReceiverFactory = Box::new(|_, _, _| Ok(Box::new(mock_receiver())));
+        let descriptor = hidparser::parse_report_descriptor(&POINTER_DESCRIPTOR).unwrap();
+        let routing = DescriptorRouting::new(&descriptor);
         let receiver = harness
             .driver
-            .with_shared_controller(test_handle(2), |_, protocol| factory(test_handle(2), protocol))
+            .with_shared_controller(test_handle(2), |_, protocol| factory(test_handle(2), protocol, &routing))
             .unwrap()
             .unwrap();
         harness.replace_receivers(vec![receiver]);
@@ -786,6 +812,7 @@ pub(crate) mod test {
         fail_unregister: core::cell::Cell<bool>,
         fail_register: core::cell::Cell<bool>,
         unsupported_descriptor: core::cell::Cell<bool>,
+        descriptor_reads: core::cell::Cell<usize>,
         unregisters: core::cell::Cell<usize>,
         initial_report: bool,
         pub(crate) output_reports: core::cell::RefCell<Vec<Vec<u8>>>,
@@ -800,7 +827,9 @@ pub(crate) mod test {
                 buffer: *mut c_void,
             ) -> efi::Status {
                 // SAFETY: this is the protocol field of the live mock source.
-                if unsafe { &*this.cast::<Source>() }.unsupported_descriptor.get() {
+                let source = unsafe { &*this.cast::<Source>() };
+                source.descriptor_reads.set(source.descriptor_reads.get() + 1);
+                if source.unsupported_descriptor.get() {
                     return efi::Status::UNSUPPORTED;
                 }
                 // SAFETY: the receiver supplies a size pointer and, when large enough, a writable buffer.
@@ -882,6 +911,7 @@ pub(crate) mod test {
                 fail_unregister: core::cell::Cell::new(false),
                 fail_register: core::cell::Cell::new(false),
                 unsupported_descriptor: core::cell::Cell::new(false),
+                descriptor_reads: core::cell::Cell::new(0),
                 unregisters: core::cell::Cell::new(0),
                 initial_report,
                 output_reports: core::cell::RefCell::new(Vec::new()),
