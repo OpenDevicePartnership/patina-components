@@ -101,29 +101,29 @@ impl AbsolutePointerFfi {
     pub(super) fn initialize_mode(processor: &PointerProcessor) -> protocols::absolute_pointer::Mode {
         let mut mode: protocols::absolute_pointer::Mode = Default::default();
 
-        if processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_X)) {
+        if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_X)) {
             mode.absolute_max_x = AXIS_RESOLUTION;
             mode.absolute_min_x = 0;
         } else {
             log::warn!("No x-axis usages found in the report descriptor.");
         }
 
-        if processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)) {
+        if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)) {
             mode.absolute_max_y = AXIS_RESOLUTION;
             mode.absolute_min_y = 0;
         } else {
             log::warn!("No y-axis usages found in the report descriptor.");
         }
 
-        if processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_Z))
-            || processor.supported_usages.contains(&Usage::from(GENERIC_DESKTOP_WHEEL))
+        if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Z))
+            || processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_WHEEL))
         {
             mode.absolute_max_z = AXIS_RESOLUTION;
             mode.absolute_min_z = 0;
         }
 
         let has_multiple_buttons = processor
-            .supported_usages
+            .advertised_usages
             .iter()
             .filter(|x| matches!((**x).into(), BUTTON_MIN..=BUTTON_MAX | DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX))
             .nth(1)
@@ -179,7 +179,7 @@ impl AbsolutePointerFfi {
     ) {
         let _ = with_pointer(controller, |pointer_handler| {
             let state_changed = match pointer_handler.state.checked_lock() {
-                Ok(state) => state.processor.state_changed,
+                Ok(state) => state.cursor_state.state_changed,
                 Err(error) => {
                     log::error!("Cannot check wait_for_input: {error}");
                     return;
@@ -229,13 +229,13 @@ impl AbsolutePointerFfi {
                 Ok(state) => state,
                 Err(error) => return EfiError::from(error).into(),
             };
-            let pointer_state = &mut handler_state.processor;
-            if pointer_state.state_changed {
+            let cursor_state = &mut handler_state.cursor_state;
+            if cursor_state.state_changed {
                 // SAFETY: state is non-null (checked above), using write_unaligned to avoid any alignment issues.
                 unsafe {
-                    state.write_unaligned(pointer_state.current_state);
+                    state.write_unaligned(cursor_state.current_state);
                 }
-                pointer_state.state_changed = false;
+                cursor_state.state_changed = false;
                 efi::Status::SUCCESS
             } else {
                 efi::Status::NOT_READY
@@ -297,8 +297,8 @@ mod test {
     #[test]
     fn initialize_mode_sets_xy_axes() {
         let mut handler = PointerProcessor::new();
-        handler.supported_usages.insert(Usage::from(GENERIC_DESKTOP_X));
-        handler.supported_usages.insert(Usage::from(GENERIC_DESKTOP_Y));
+        handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_X));
+        handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_Y));
 
         let mode = AbsolutePointerFfi::initialize_mode(&handler);
 
@@ -313,7 +313,7 @@ mod test {
     #[test]
     fn initialize_mode_sets_z_axis_for_z_usage() {
         let mut handler = PointerProcessor::new();
-        handler.supported_usages.insert(Usage::from(GENERIC_DESKTOP_Z));
+        handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_Z));
 
         let mode = AbsolutePointerFfi::initialize_mode(&handler);
 
@@ -324,7 +324,7 @@ mod test {
     #[test]
     fn initialize_mode_sets_z_axis_for_wheel_usage() {
         let mut handler = PointerProcessor::new();
-        handler.supported_usages.insert(Usage::from(GENERIC_DESKTOP_WHEEL));
+        handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_WHEEL));
 
         let mode = AbsolutePointerFfi::initialize_mode(&handler);
 
@@ -335,8 +335,8 @@ mod test {
     #[test]
     fn initialize_mode_sets_alt_active_for_multiple_buttons() {
         let mut handler = PointerProcessor::new();
-        handler.supported_usages.insert(Usage::from(BUTTON_MIN));
-        handler.supported_usages.insert(Usage::from(BUTTON_MIN + 1));
+        handler.advertised_usages.insert(Usage::from(BUTTON_MIN));
+        handler.advertised_usages.insert(Usage::from(BUTTON_MIN + 1));
 
         let mode = AbsolutePointerFfi::initialize_mode(&handler);
 
@@ -346,7 +346,7 @@ mod test {
     #[test]
     fn initialize_mode_no_alt_active_for_single_button() {
         let mut handler = PointerProcessor::new();
-        handler.supported_usages.insert(Usage::from(BUTTON_MIN));
+        handler.advertised_usages.insert(Usage::from(BUTTON_MIN));
 
         let mode = AbsolutePointerFfi::initialize_mode(&handler);
 
@@ -380,8 +380,8 @@ mod test {
         // Set up some non-default state.
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
-            state.processor.current_state.current_x = 100;
-            state.processor.state_changed = true;
+            state.cursor_state.current_state.current_x = 100;
+            state.cursor_state.state_changed = true;
         }
 
         let mut ctx = test_context(boot_services, &handler);
@@ -389,9 +389,9 @@ mod test {
 
         assert_eq!(status, efi::Status::SUCCESS);
         let state = handler.state.checked_lock().expect("test state lock must be available");
-        assert_eq!(state.processor.current_state.current_x, CENTER);
-        assert_eq!(state.processor.current_state.current_y, CENTER);
-        assert!(!state.processor.state_changed);
+        assert_eq!(state.cursor_state.current_state.current_x, CENTER);
+        assert_eq!(state.cursor_state.current_state.current_y, CENTER);
+        assert!(!state.cursor_state.state_changed);
     }
 
     #[test]
@@ -451,10 +451,10 @@ mod test {
         let handler = TestPointer::new(boot_services);
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
-            state.processor.current_state.current_x = 200;
-            state.processor.current_state.current_y = 300;
-            state.processor.current_state.active_buttons = 1;
-            state.processor.state_changed = true;
+            state.cursor_state.current_state.current_x = 200;
+            state.cursor_state.current_state.current_y = 300;
+            state.cursor_state.current_state.active_buttons = 1;
+            state.cursor_state.state_changed = true;
         }
 
         let mut ctx = test_context(boot_services, &handler);
@@ -468,7 +468,7 @@ mod test {
         assert_eq!(out_state.current_y, 300);
         assert_eq!(out_state.active_buttons, 1);
         // Flag should be cleared after read.
-        assert!(!handler.state.checked_lock().expect("test state lock must be available").processor.state_changed);
+        assert!(!handler.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed);
     }
 
     #[test]
@@ -506,7 +506,7 @@ mod test {
         });
 
         let handler = TestPointer::new(services);
-        handler.state.checked_lock().expect("test state lock must be available").processor.state_changed = true;
+        handler.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed = true;
 
         let ctx = test_context(services, &handler);
         AbsolutePointerFfi::signal_if_input_available(ctx.services, ctx.controller_ref, test_event(0x1234));
@@ -571,10 +571,10 @@ mod test {
         let mut notify = callback.borrow_mut().take().unwrap();
         notify(test_event(0x42));
         assert_eq!(signals.get(), 0);
-        handler.state.checked_lock().expect("test state lock must be available").processor.state_changed = true;
+        handler.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed = true;
         notify(test_event(0x42));
         assert_eq!(signals.get(), 1);
-        handler.state.checked_lock().expect("test state lock must be available").processor.state_changed = false;
+        handler.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed = false;
         notify(test_event(0x42));
         assert_eq!(signals.get(), 1);
         drop(notify);

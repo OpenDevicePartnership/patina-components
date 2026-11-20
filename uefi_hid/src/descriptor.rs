@@ -9,7 +9,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use hidparser::report_data_types::ReportId;
 use hidparser::{CollectionId, CollectionType, Report, ReportCollection, ReportDescriptor, ReportField};
 
-/// Supported top-level HID application collections.
+/// Top-level HID application collection classifications used for routing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionKind {
     /// Generic Desktop Keyboard.
@@ -20,6 +20,8 @@ pub enum CollectionKind {
     Touchscreen,
     /// Digitizers Touch Pad.
     Touchpad,
+    /// An application collection without a dedicated handler.
+    Other,
 }
 
 impl CollectionKind {
@@ -32,7 +34,7 @@ impl CollectionKind {
             0x00010002 => Some(Self::Mouse),
             0x000d0004 => Some(Self::Touchscreen),
             0x000d0005 => Some(Self::Touchpad),
-            _ => None,
+            _ => Some(Self::Other),
         }
     }
 }
@@ -55,6 +57,8 @@ pub struct DescriptorRouting<'a> {
     descriptor: &'a ReportDescriptor,
     /// Input-report fields for each supported collection and report ID.
     pub input_reports: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
+    /// Input-report fields for all application collections, including those without dedicated handlers.
+    pub application_input_reports: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
     /// Output-report fields for each supported collection and report ID.
     pub output_reports: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
     /// Feature-report fields for each supported collection and report ID.
@@ -64,13 +68,18 @@ pub struct DescriptorRouting<'a> {
 impl<'a> DescriptorRouting<'a> {
     /// Classifies top-level applications and builds plans without re-parsing the descriptor.
     pub fn new(descriptor: &'a ReportDescriptor) -> Self {
-        let collections: BTreeMap<_, _> = descriptor
+        let application_collections: BTreeMap<_, _> = descriptor
             .top_level_collections()
             .filter_map(|collection| CollectionKind::classify(collection).map(|kind| (collection.id, kind)))
+            .collect();
+        let collections = application_collections
+            .iter()
+            .filter_map(|(&id, &kind)| (kind != CollectionKind::Other).then_some((id, kind)))
             .collect();
         Self {
             descriptor,
             input_reports: Self::plan_reports(&descriptor.input_reports, &collections),
+            application_input_reports: Self::plan_reports(&descriptor.input_reports, &application_collections),
             output_reports: Self::plan_reports(&descriptor.output_reports, &collections),
             features: Self::plan_reports(&descriptor.features, &collections),
         }
@@ -208,6 +217,12 @@ mod tests {
         assert_eq!(mouse.report.size_in_bits, 32);
         assert_eq!(mouse.fields.len(), 2);
         assert!(!routing.input_reports.contains_key(&(CollectionId::from(2), id)));
+        let unclassified = &routing.application_input_reports[&(CollectionId::from(2), id)];
+        assert_eq!(unclassified.kind, CollectionKind::Other);
+        assert_eq!(unclassified.report.size_in_bits, 32);
+        assert_eq!(unclassified.fields.len(), 1);
+        let ReportField::Variable(vendor_x) = unclassified.fields[0] else { panic!("expected X field") };
+        assert_eq!(vendor_x.bits, 24..32);
         assert_eq!(
             routing.input_reports[&(CollectionId::from(3), Some(ReportId::from(2u32)))].kind,
             CollectionKind::Touchscreen
@@ -238,6 +253,7 @@ mod tests {
             }
         }
         assert!(DescriptorRouting::new(&descriptor).input_reports.is_empty());
+        assert!(DescriptorRouting::new(&descriptor).application_input_reports.is_empty());
         for collection in &mut descriptor.collections {
             collection.collection_type = CollectionType::Physical;
         }

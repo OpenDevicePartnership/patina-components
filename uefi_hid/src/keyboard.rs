@@ -29,7 +29,7 @@ use core::{
 use r_efi::{efi, protocols};
 
 use hidparser::{
-    ArrayField, ReportDescriptor, ReportField, VariableField,
+    ArrayField, FieldAccessError, ReportDescriptor, ReportField, VariableField,
     report_data_types::{ReportId, Usage},
 };
 
@@ -75,9 +75,12 @@ const LED_USAGE_MIN: u32 = 0x00080001;
 const LED_USAGE_MAX: u32 = 0x00080005;
 
 // maps a given field to a routine that handles input from it.
+type KeyInputFieldHandlerFn<F> =
+    fn(current_keys: &mut BTreeSet<Usage>, field: &F, report: &[u8]) -> Result<(), FieldAccessError>;
+
 struct KeyInputFieldHandler<F> {
     field: F,
-    report_handler: fn(current_keys: &mut BTreeSet<Usage>, field: &F, report: &[u8]),
+    report_handler: KeyInputFieldHandlerFn<F>,
 }
 
 // maps a given field to a routine that builds output reports for it.
@@ -281,26 +284,33 @@ impl KeyboardProcessor {
         }
 
         if let Some(report_data) = self.input_reports.get(&report_id) {
-            if report.len() != report_data.report_size {
+            // Trailing bytes beyond the descriptor-defined report are ignored; anything else that does not
+            // match the descriptor rejects the whole report without changing state.
+            if report.len() < report_data.report_size {
                 log::trace!(
-                    "receive_report: unexpected report length for report_id: {:?}. expected {:?}, actual {:?}",
+                    "receive_report: discarding short report_id: {:?}. expected {:?}, actual {:?}",
                     report_id,
                     report_data.report_size,
                     report.len()
                 );
+                return result;
             }
 
-            {
-                let report_keys = self.report_keys.entry(report_id).or_default();
-                report_keys.clear();
-                for field in &report_data.relevant_variable_fields {
-                    (field.report_handler)(report_keys, &field.field, report);
-                }
-
-                for field in &report_data.relevant_array_fields {
-                    (field.report_handler)(report_keys, &field.field, report);
+            let mut report_keys = BTreeSet::new();
+            for field in &report_data.relevant_variable_fields {
+                if let Err(error) = (field.report_handler)(&mut report_keys, &field.field, report) {
+                    log::trace!("receive_report: ignoring invalid variable field: {:?}", error);
+                    return result;
                 }
             }
+
+            for field in &report_data.relevant_array_fields {
+                if let Err(error) = (field.report_handler)(&mut report_keys, &field.field, report) {
+                    log::trace!("receive_report: ignoring invalid array field: {:?}", error);
+                    return result;
+                }
+            }
+            self.report_keys.insert(report_id, report_keys);
 
             self.current_keys.clear();
             for report_keys in self.report_keys.values() {
@@ -899,33 +909,41 @@ impl KeyboardHidHandler {
 }
 
 // Inserts the field's usage into the active key set if the field value is nonzero.
-fn handle_variable_key(current_keys: &mut BTreeSet<Usage>, field: &VariableField, report: &[u8]) {
-    match field.field_value(report) {
-        Some(x) if x != 0 => _ = current_keys.insert(field.usage),
-        _ => (),
+fn handle_variable_key(
+    current_keys: &mut BTreeSet<Usage>,
+    field: &VariableField,
+    report: &[u8],
+) -> Result<(), FieldAccessError> {
+    if field.value(report)?.is_some_and(|value| value != 0) {
+        current_keys.insert(field.usage);
     }
+    Ok(())
 }
 
 // Resolves an array field value to a usage and inserts it into the active key set.
-fn handle_array_key(current_keys: &mut BTreeSet<Usage>, field: &ArrayField, report: &[u8]) {
-    match field.field_value(report) {
-        Some(index) if index != 0 => {
-            let mut index = (index as u32 - u32::from(field.logical_minimum)) as usize;
-            let usage = field.usage_list.iter().find_map(|x| {
-                let range_size = (x.end() - x.start()) as usize;
-                if index <= range_size {
-                    x.range().nth(index)
-                } else {
-                    index -= range_size;
-                    None
-                }
-            });
-            if let Some(usage) = usage {
-                current_keys.insert(Usage::from(usage));
+fn handle_array_key(
+    current_keys: &mut BTreeSet<Usage>,
+    field: &ArrayField,
+    report: &[u8],
+) -> Result<(), FieldAccessError> {
+    if let Some(index) = field.value(report)?
+        && index != 0
+    {
+        let mut index = (index as u32 - u32::from(field.logical_minimum)) as usize;
+        let usage = field.usage_list.iter().find_map(|x| {
+            let range_size = (x.end() - x.start()) as usize;
+            if index <= range_size {
+                x.range().nth(index)
+            } else {
+                index -= range_size;
+                None
             }
+        });
+        if let Some(usage) = usage {
+            current_keys.insert(Usage::from(usage));
         }
-        _ => (),
     }
+    Ok(())
 }
 
 // Sets a single LED field in the output report buffer.
@@ -1722,6 +1740,34 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn process_report_rejects_short_reports_and_ignores_trailing_bytes() {
+        let mut processor = KeyboardProcessor::new();
+        let mut kq = key_queue::KeyQueue::default();
+        let report_id = hidparser::report_data_types::ReportId::from(&[0x01][..]);
+        let descriptor = ReportDescriptor {
+            input_reports: vec![hidparser::Report {
+                report_id: Some(report_id),
+                size_in_bits: 8,
+                fields: vec![ReportField::Variable(modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0))],
+            }],
+            output_reports: vec![],
+            bad_input_reports: vec![],
+            bad_output_reports: vec![],
+            features: vec![],
+            bad_features: vec![],
+            collections: vec![],
+        };
+        processor.process_descriptor(descriptor).unwrap();
+
+        processor.process_report(&[0x01, 0x01, 0xff], &mut kq);
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+
+        let result = processor.process_report(&[0x01], &mut kq);
+        assert!(result.released_keys.is_empty());
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+    }
+
+    #[test]
     fn process_report_key_press_and_release_queues_keystrokes() {
         let mut processor = KeyboardProcessor::new();
         let mut kq = key_queue::KeyQueue::default();
@@ -1825,6 +1871,44 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn invalid_report_keeps_previous_keys_and_null_value_is_accepted() {
+        let mut processor = KeyboardProcessor::new();
+        let mut kq = key_queue::KeyQueue::default();
+        processor.process_descriptor(modifier_only_descriptor()).unwrap();
+
+        let field = &mut processor.input_reports.get_mut(&None).unwrap().relevant_variable_fields[0].field;
+        field.logical_maximum = 0.into();
+        field.attributes.null_state = true;
+        processor.process_report(&[1], &mut kq);
+        assert!(processor.held_keys().is_empty());
+
+        let field = &mut processor.input_reports.get_mut(&None).unwrap().relevant_variable_fields[0].field;
+        field.logical_maximum = 1.into();
+        field.attributes.null_state = false;
+        processor.process_report(&[1], &mut kq);
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+
+        let field = &mut processor.input_reports.get_mut(&None).unwrap().relevant_variable_fields[0].field;
+        field.logical_maximum = 0.into();
+        field.attributes.null_state = true;
+        let result = processor.process_report(&[1], &mut kq);
+        assert_eq!(result.released_keys, [Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)]);
+        assert!(processor.held_keys().is_empty());
+
+        let field = &mut processor.input_reports.get_mut(&None).unwrap().relevant_variable_fields[0].field;
+        field.logical_maximum = 1.into();
+        field.attributes.null_state = false;
+        processor.process_report(&[1], &mut kq);
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+
+        let field = &mut processor.input_reports.get_mut(&None).unwrap().relevant_variable_fields[0].field;
+        field.logical_maximum = 0.into();
+        let result = processor.process_report(&[1], &mut kq);
+        assert!(result.released_keys.is_empty());
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+    }
+
+    #[test]
     fn process_report_with_notify_key_sets_signal() {
         let mut processor = KeyboardProcessor::new();
         let mut kq = key_queue::KeyQueue::default();
@@ -1899,7 +1983,7 @@ pub(crate) mod test {
         let mut keys = BTreeSet::new();
         let field = modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0);
         // Byte 0 bit 0 set → nonzero → usage inserted
-        handle_variable_key(&mut keys, &field, &[0x01]);
+        handle_variable_key(&mut keys, &field, &[0x01]).unwrap();
         assert!(keys.contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
     }
 
@@ -1907,7 +1991,7 @@ pub(crate) mod test {
     fn handle_variable_key_does_nothing_when_zero() {
         let mut keys = BTreeSet::new();
         let field = modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0);
-        handle_variable_key(&mut keys, &field, &[0x00]);
+        handle_variable_key(&mut keys, &field, &[0x00]).unwrap();
         assert!(keys.is_empty());
     }
 
@@ -1924,7 +2008,7 @@ pub(crate) mod test {
             ..Default::default()
         };
         // Report value 4 → index 4 from logical_minimum 0 → usage KEYBOARD_USAGE_MIN + 4
-        handle_array_key(&mut keys, &field, &[0x04]);
+        handle_array_key(&mut keys, &field, &[0x04]).unwrap();
         assert_eq!(keys.len(), 1);
         assert!(keys.contains(&Usage::from(KEYBOARD_USAGE_MIN + 4)));
     }
@@ -1939,7 +2023,40 @@ pub(crate) mod test {
             logical_maximum: 0x65.into(),
             ..Default::default()
         };
-        handle_array_key(&mut keys, &field, &[0x00]);
+        handle_array_key(&mut keys, &field, &[0x00]).unwrap();
+        assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn handle_variable_key_ignores_null_and_reports_invalid_values() {
+        let mut keys = BTreeSet::new();
+        let mut field = modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0);
+        field.logical_maximum = 0.into();
+        field.attributes.null_state = true;
+        assert_eq!(handle_variable_key(&mut keys, &field, &[0x01]), Ok(()));
+        assert!(keys.is_empty());
+
+        field.attributes.null_state = false;
+        assert_eq!(handle_variable_key(&mut keys, &field, &[0x01]), Err(FieldAccessError::InvalidFieldValue));
+        assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn handle_array_key_ignores_null_slots_and_reports_invalid_values() {
+        let mut keys = BTreeSet::new();
+        let mut field = hidparser::ArrayField {
+            bits: 0..8,
+            usage_list: vec![hidparser::report_data_types::UsageRange::from(KEYBOARD_USAGE_MIN..=KEYBOARD_USAGE_MAX)],
+            logical_minimum: 0.into(),
+            logical_maximum: 0x65.into(),
+            ..Default::default()
+        };
+        field.attributes.null_state = true;
+        assert_eq!(handle_array_key(&mut keys, &field, &[0xff]), Ok(()));
+        assert!(keys.is_empty());
+
+        field.attributes.null_state = false;
+        assert_eq!(handle_array_key(&mut keys, &field, &[0xff]), Err(FieldAccessError::InvalidFieldValue));
         assert!(keys.is_empty());
     }
 
