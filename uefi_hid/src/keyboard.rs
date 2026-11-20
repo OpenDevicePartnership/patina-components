@@ -59,6 +59,7 @@ use r_efi::protocols::simple_text_input_ex::{
 };
 
 use self::key_queue::OrdKeyData;
+use crate::descriptor::{CollectionKind, DescriptorRouting};
 
 // Repeat key delay.
 const REPEAT_KEY_DELAY: Duration = Duration::from_millis(500);
@@ -1034,11 +1035,11 @@ impl KeyboardHidHandler {
     pub(crate) fn new(
         services: HidServices,
         controller: Handle,
-        hid_io: &dyn HidIo,
+        routing: &DescriptorRouting<'_>,
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
     ) -> Result<Box<Self>, EfiError> {
         let mut processor = KeyboardProcessor::new();
-        let descriptor = hid_io.get_report_descriptor()?;
+        let descriptor = routing.descriptor_for(&[CollectionKind::Keyboard]);
         processor.process_descriptor(descriptor)?;
 
         let receiver =
@@ -1215,6 +1216,13 @@ pub(crate) mod test {
             collections: vec![],
         }
     }
+
+    // Keyboard application collection with 8 modifier inputs and 3 LED outputs padded to one byte.
+    const KEYBOARD_WITH_LEDS_REPORT_DESCRIPTOR: [u8; 37] = [
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+        0x95, 0x08, 0x81, 0x02, 0x05, 0x08, 0x19, 0x01, 0x29, 0x03, 0x95, 0x03, 0x91, 0x02, 0x95, 0x05, 0x91, 0x01,
+        0xc0,
+    ];
 
     fn keyboard_with_leds_descriptor() -> ReportDescriptor {
         ReportDescriptor {
@@ -2383,10 +2391,14 @@ pub(crate) mod test {
                     Ok(())
                 });
             });
-            let mut hid_io = crate::hid_io::MockHidIo::new();
-            hid_io.expect_get_report_descriptor().returning(|| Ok(keyboard_with_leds_descriptor()));
-            let result =
-                KeyboardHidHandler::new(services, crate::test_stubs::test_handle(2), &hid_io, fixture.controller_ref());
+            let descriptor = hidparser::parse_report_descriptor(&KEYBOARD_WITH_LEDS_REPORT_DESCRIPTOR).unwrap();
+            let routing = crate::descriptor::DescriptorRouting::new(&descriptor);
+            let result = KeyboardHidHandler::new(
+                services,
+                crate::test_stubs::test_handle(2),
+                &routing,
+                fixture.controller_ref(),
+            );
             assert!(matches!(result, Err(EfiError::Unsupported)));
             assert_eq!(*closed.borrow(), vec![test_event(0x43), test_event(0x42)]);
         }
@@ -2423,10 +2435,14 @@ pub(crate) mod test {
                     Ok(())
                 });
             });
-            let mut hid_io = crate::hid_io::MockHidIo::new();
-            hid_io.expect_get_report_descriptor().returning(|| Ok(keyboard_with_leds_descriptor()));
-            let result =
-                KeyboardHidHandler::new(services, crate::test_stubs::test_handle(2), &hid_io, fixture.controller_ref());
+            let descriptor = hidparser::parse_report_descriptor(&KEYBOARD_WITH_LEDS_REPORT_DESCRIPTOR).unwrap();
+            let routing = crate::descriptor::DescriptorRouting::new(&descriptor);
+            let result = KeyboardHidHandler::new(
+                services,
+                crate::test_stubs::test_handle(2),
+                &routing,
+                fixture.controller_ref(),
+            );
             assert!(matches!(result, Err(EfiError::AccessDenied)));
             assert_eq!(closes.get(), 2);
             assert_eq!(

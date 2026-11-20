@@ -33,11 +33,11 @@ impl HidDriver {
     fn new_receiver_factories(&self, controller: ControllerStateRef<Self>) -> Vec<ReceiverFactory> {
         let services = self.services;
         alloc::vec![
-            Box::new(move |handle, hid_io| {
-                Ok(PointerHidHandler::new(services, handle, hid_io, controller)? as Box<dyn HidReportReceiver>)
+            Box::new(move |handle, _hid_io, routing| {
+                Ok(PointerHidHandler::new(services, handle, routing, controller)? as Box<dyn HidReportReceiver>)
             }),
-            Box::new(move |handle, hid_io| {
-                Ok(KeyboardHidHandler::new(services, handle, hid_io, controller)? as Box<dyn HidReportReceiver>)
+            Box::new(move |handle, _hid_io, routing| {
+                Ok(KeyboardHidHandler::new(services, handle, routing, controller)? as Box<dyn HidReportReceiver>)
             }),
         ]
     }
