@@ -18,7 +18,7 @@ ctrl-alt-del = []
 std = ["patina/std"]
 
 [dependencies]
-hidparser = { version = "1" }
+hidparser = { version = "2" }
 log = { version = "0.4", default-features = false }
 num_enum = { version = "0.7", default-features = false }
 patina = { version = "24.6.0", features = ["alloc"] }

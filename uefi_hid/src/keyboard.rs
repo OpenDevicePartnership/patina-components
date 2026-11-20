@@ -1212,6 +1212,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         }
     }
 
@@ -1235,6 +1236,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         }
     }
 
@@ -1246,6 +1248,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         }
     }
 
@@ -1261,6 +1264,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         }
     }
 
@@ -1552,6 +1556,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
     }
@@ -1581,6 +1586,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
     }
@@ -1607,6 +1613,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Ok(()));
         assert_eq!(processor.input_reports.len(), 1);
@@ -1642,6 +1649,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
         // Send a report with a different report ID (0x02)
@@ -1848,6 +1856,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
@@ -1902,6 +1911,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
@@ -1927,6 +1937,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
@@ -1952,6 +1963,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Ok(()));
         let report_data = processor.input_reports.values().next().unwrap();
@@ -1976,6 +1988,7 @@ pub(crate) mod test {
             bad_output_reports: vec![],
             features: vec![],
             bad_features: vec![],
+            collections: vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Ok(()));
         assert!(processor.output_builders.is_empty());
@@ -2198,6 +2211,7 @@ pub(crate) mod test {
                 bad_output_reports: vec![],
                 features: vec![],
                 bad_features: vec![],
+                collections: vec![],
             }
         }
 

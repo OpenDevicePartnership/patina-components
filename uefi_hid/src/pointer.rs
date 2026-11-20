@@ -497,6 +497,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         }
     }
 
@@ -796,6 +797,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         };
         assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
     }
@@ -814,6 +816,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         };
         // No relevant variable fields → UNSUPPORTED
         assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::Unsupported));
@@ -906,6 +909,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
@@ -965,6 +969,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
@@ -988,6 +993,7 @@ pub(crate) mod test {
             bad_output_reports: alloc::vec![],
             features: alloc::vec![],
             bad_features: alloc::vec![],
+            collections: alloc::vec![],
         };
         processor.process_descriptor(descriptor).unwrap();
 
