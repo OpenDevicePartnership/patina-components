@@ -116,6 +116,7 @@ struct KeyboardProcessor {
     input_reports: BTreeMap<Option<ReportId>, KeyboardInputReportSpec>,
     output_builders: Vec<KeyboardOutputReportSpec>,
     report_id_present: bool,
+    report_keys: BTreeMap<Option<ReportId>, BTreeSet<Usage>>,
     last_keys: BTreeSet<Usage>,
     current_keys: BTreeSet<Usage>,
     led_state: BTreeSet<Usage>,
@@ -132,6 +133,7 @@ impl KeyboardProcessor {
             input_reports: BTreeMap::new(),
             output_builders: Vec::new(),
             report_id_present: false,
+            report_keys: BTreeMap::new(),
             last_keys: BTreeSet::new(),
             current_keys: BTreeSet::new(),
             led_state: BTreeSet::new(),
@@ -235,6 +237,7 @@ impl KeyboardProcessor {
 
     // Resets key tracking state and the key queue.
     fn reset(&mut self, kq: &mut key_queue::KeyQueue, extended_verification: bool) {
+        self.report_keys.clear();
         self.last_keys.clear();
         self.current_keys.clear();
         self.repeat_key = None;
@@ -287,14 +290,21 @@ impl KeyboardProcessor {
                 );
             }
 
-            self.current_keys.clear();
+            {
+                let report_keys = self.report_keys.entry(report_id).or_default();
+                report_keys.clear();
+                for field in &report_data.relevant_variable_fields {
+                    (field.report_handler)(report_keys, &field.field, report);
+                }
 
-            for field in &report_data.relevant_variable_fields {
-                (field.report_handler)(&mut self.current_keys, &field.field, report);
+                for field in &report_data.relevant_array_fields {
+                    (field.report_handler)(report_keys, &field.field, report);
+                }
             }
 
-            for field in &report_data.relevant_array_fields {
-                (field.report_handler)(&mut self.current_keys, &field.field, report);
+            self.current_keys.clear();
+            for report_keys in self.report_keys.values() {
+                self.current_keys.extend(report_keys.iter().cloned());
             }
 
             if self.last_keys != self.current_keys {
@@ -1248,6 +1258,49 @@ pub(crate) mod test {
         }
     }
 
+    fn keyboard_and_mouse_descriptor() -> ReportDescriptor {
+        #[rustfmt::skip]
+        const DESCRIPTOR: &[u8] = &[
+            0x75, 0x01,       // REPORT_SIZE (1)
+            0x95, 0x01,       // REPORT_COUNT (1)
+            0x15, 0x00,       // LOGICAL_MINIMUM (0)
+            0x25, 0x01,       // LOGICAL_MAXIMUM (1)
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x06,       // USAGE (Keyboard)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, 0x01,       //   REPORT_ID (1)
+            0x05, 0x07,       //   USAGE_PAGE (Keyboard/Keypad)
+            0x09, 0xe0,       //   USAGE (Keyboard Left Control)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x08,       //   USAGE_PAGE (LEDs)
+            0x09, 0x01,       //   USAGE (Num Lock)
+            0x91, 0x02,       //   OUTPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x06,       // USAGE (Keyboard)
+            0xa1, 0x01,       // COLLECTION (Application; second Keyboard TLC)
+            0x05, 0x07,       //   USAGE_PAGE (Keyboard/Keypad)
+            0x09, 0xe1,       //   USAGE (Keyboard Left Shift)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x08,       //   USAGE_PAGE (LEDs)
+            0x09, 0x02,       //   USAGE (Caps Lock)
+            0x91, 0x02,       //   OUTPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
+            0x09, 0x02,       // USAGE (Mouse)
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x05, 0x07,       //   USAGE_PAGE (Keyboard/Keypad)
+            0x09, 0xe2,       //   USAGE (Keyboard Left Alt)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x08,       //   USAGE_PAGE (LEDs)
+            0x09, 0x02,       //   USAGE (Caps Lock)
+            0x91, 0x02,       //   OUTPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        let descriptor = hidparser::parse_report_descriptor(DESCRIPTOR).unwrap();
+        DescriptorRouting::new(&descriptor).descriptor_for(&[CollectionKind::Keyboard])
+    }
+
     fn empty_descriptor() -> ReportDescriptor {
         ReportDescriptor {
             input_reports: vec![hidparser::Report { report_id: None, size_in_bits: 0, fields: vec![] }],
@@ -1327,6 +1380,7 @@ pub(crate) mod test {
         let processor = KeyboardProcessor::new();
         assert!(processor.input_reports.is_empty());
         assert!(processor.output_builders.is_empty());
+        assert!(processor.report_keys.is_empty());
         assert!(processor.last_keys.is_empty());
         assert!(processor.current_keys.is_empty());
         assert!(processor.led_state.is_empty());
@@ -1377,12 +1431,14 @@ pub(crate) mod test {
         let mut kq = key_queue::KeyQueue::default();
         processor.last_keys.insert(Usage::from(0x00070004));
         processor.current_keys.insert(Usage::from(0x00070005));
+        processor.report_keys.insert(None, BTreeSet::from([Usage::from(0x00070006)]));
         processor.led_state.insert(Usage::from(LED_USAGE_MIN));
 
         processor.reset(&mut kq, true);
 
         assert!(processor.last_keys.is_empty());
         assert!(processor.current_keys.is_empty());
+        assert!(processor.report_keys.is_empty());
         assert!(processor.led_state.is_empty());
     }
 
@@ -1695,6 +1751,77 @@ pub(crate) mod test {
         let result = processor.process_report(&[0x01], &mut kq);
         assert!(result.output_reports.is_empty());
         assert!(!result.should_signal_notify);
+    }
+
+    #[test]
+    fn processor_filters_keys_and_leds_to_keyboard_collections() {
+        let descriptor = keyboard_and_mouse_descriptor();
+        assert_eq!(descriptor.input_reports[0].size_in_bits, 3);
+        assert_eq!(descriptor.input_reports[0].fields.len(), 2);
+        assert_eq!(descriptor.output_reports[0].size_in_bits, 3);
+        assert_eq!(descriptor.output_reports[0].fields.len(), 2);
+
+        let mut processor = KeyboardProcessor::new();
+        let mut kq = key_queue::KeyQueue::default();
+        processor.process_descriptor(descriptor).unwrap();
+        processor.process_report(&[1, 0x07], &mut kq);
+        assert_eq!(
+            processor.held_keys(),
+            &BTreeSet::from([Usage::from(KEYBOARD_MODIFIER_USAGE_MIN), Usage::from(KEYBOARD_MODIFIER_USAGE_MIN + 1),])
+        );
+        assert!(!processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN + 2)));
+
+        processor.process_report(&[1, 0x06], &mut kq);
+        assert_eq!(processor.held_keys(), &BTreeSet::from([Usage::from(KEYBOARD_MODIFIER_USAGE_MIN + 1)]));
+
+        processor.led_state.insert(Usage::from(LED_USAGE_MIN));
+        processor.led_state.insert(Usage::from(LED_USAGE_MIN + 1));
+        let reports = processor.build_led_output_reports();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].0, Some(ReportId::from(1u32)));
+        assert_eq!(reports[0].1, [0x03]);
+    }
+
+    #[test]
+    fn held_keys_are_aggregated_across_input_reports() {
+        let key = modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0);
+        let descriptor = ReportDescriptor {
+            input_reports: vec![
+                hidparser::Report {
+                    report_id: Some(ReportId::from(1u32)),
+                    size_in_bits: 8,
+                    fields: vec![ReportField::Variable(key.clone())],
+                },
+                hidparser::Report {
+                    report_id: Some(ReportId::from(2u32)),
+                    size_in_bits: 8,
+                    fields: vec![ReportField::Variable(key)],
+                },
+            ],
+            output_reports: vec![],
+            bad_input_reports: vec![],
+            bad_output_reports: vec![],
+            features: vec![],
+            bad_features: vec![],
+            collections: vec![],
+        };
+        let mut processor = KeyboardProcessor::new();
+        let mut kq = key_queue::KeyQueue::default();
+        processor.process_descriptor(descriptor).unwrap();
+
+        let first_press = processor.process_report(&[1, 1], &mut kq);
+        assert_eq!(first_press.pressed_keys, [Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)]);
+
+        let second_press = processor.process_report(&[2, 1], &mut kq);
+        assert!(second_press.pressed_keys.is_empty());
+
+        let first_release = processor.process_report(&[1, 0], &mut kq);
+        assert!(first_release.released_keys.is_empty());
+        assert!(processor.held_keys().contains(&Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)));
+
+        let second_release = processor.process_report(&[2, 0], &mut kq);
+        assert_eq!(second_release.released_keys, [Usage::from(KEYBOARD_MODIFIER_USAGE_MIN)]);
+        assert!(processor.held_keys().is_empty());
     }
 
     #[test]
