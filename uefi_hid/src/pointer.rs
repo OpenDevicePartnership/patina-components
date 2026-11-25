@@ -60,6 +60,7 @@ const DIGITIZER_TIP_SWITCH: u32 = DIGITIZER_SWITCH_MIN;
 const DIGITIZER_FINGER: u32 = 0x000d0022;
 const DIGITIZER_CONTACT_IDENTIFIER: u32 = 0x000d0051;
 const DIGITIZER_CONTACT_COUNT: u32 = 0x000d0054;
+const DIGITIZER_SCAN_TIME: u32 = 0x000d0056;
 
 // Number of points on the Z axis; X/Y resolution is configured through `UefiHidConfig`.
 const Z_AXIS_RESOLUTION: u64 = 1024;
@@ -181,6 +182,7 @@ enum ReportHandler {
     Button,
     ContactCount,
     ContactIdentifier,
+    ScanTime,
 }
 
 // Maps a given HID report field to a routine that handles input from it.
@@ -833,6 +835,240 @@ mod test {
             0xc0,             // END_COLLECTION
         ];
         processor_from_descriptor(DESCRIPTOR).unwrap()
+    }
+
+    fn hybrid_descriptor(application_usage: u8, report_id: u8) -> Vec<u8> {
+        #[rustfmt::skip]
+        let descriptor = [
+            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
+            0x09, application_usage,
+            0xa1, 0x01,       // COLLECTION (Application)
+            0x85, report_id,
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x95, 0x01,       //   REPORT_COUNT (1)
+            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
+            0x25, 0x0a,       //   LOGICAL_MAXIMUM (10)
+            0x09, 0x54,       //   USAGE (Contact Count)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x09, 0x22,       //   USAGE (Finger)
+            0xa1, 0x02,       //   COLLECTION (Logical)
+            0x25, 0x01,       //     LOGICAL_MAXIMUM (1)
+            0x09, 0x42,       //     USAGE (Tip Switch)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x25, 0x0a,       //     LOGICAL_MAXIMUM (10)
+            0x09, 0x51,       //     USAGE (Contact Identifier)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x05, 0x01,       //     USAGE_PAGE (Generic Desktop)
+            0x26, 0xff, 0x00, //     LOGICAL_MAXIMUM (255)
+            0x09, 0x30,       //     USAGE (X)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0x09, 0x31,       //     USAGE (Y)
+            0x81, 0x02,       //     INPUT (Data,Var,Abs)
+            0xc0,             //   END_COLLECTION
+            0x05, 0x0d,       //   USAGE_PAGE (Digitizers)
+            0x09, 0x56,       //   USAGE (Scan Time)
+            0x75, 0x10,       //   REPORT_SIZE (16)
+            0x27, 0xff, 0xff, 0x00, 0x00, // LOGICAL_MAXIMUM (65535)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x05, 0x09,       //   USAGE_PAGE (Button)
+            0x75, 0x08,       //   REPORT_SIZE (8)
+            0x25, 0x01,       //   LOGICAL_MAXIMUM (1)
+            0x09, 0x01,       //   USAGE (Button 1)
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0x85, report_id + 1,
+            0x09, 0x02,       //   USAGE (Button 2), separate report
+            0x81, 0x02,       //   INPUT (Data,Var,Abs)
+            0xc0,             // END_COLLECTION
+        ];
+        descriptor.to_vec()
+    }
+
+    #[test]
+    fn hybrid_frames_keep_primary_contact_in_continuations() {
+        for (application, expected_x, expected_y) in [(0x04, 265, 136), (0x05, CENTER + 8, CENTER + 8)] {
+            let mut processor = processor_from_descriptor(&hybrid_descriptor(application, 1)).unwrap();
+            assert!(!processor.advertised_usages.contains(&Usage::from(DIGITIZER_SCAN_TIME)));
+            let mut state = CursorState::new();
+            processor.process_report(&[1, 1, 1, 7, 64, 32, 1, 0, 0], &mut state);
+            let prior_x = state.current_state.current_x;
+            let prior_y = state.current_state.current_y;
+            let prior_buttons = state.current_state.active_buttons;
+            state.state_changed = false;
+
+            // Contact 7, the primary, is now in the second packet of a three-contact frame.
+            processor.process_report(&[1, 3, 1, 9, 180, 90, 2, 0, 1], &mut state);
+            processor.process_report(&[1, 0, 1, 7, 66, 34, 2, 0, 1], &mut state);
+            assert_eq!(state.current_state.current_x, prior_x);
+            assert_eq!(state.current_state.current_y, prior_y);
+            assert_eq!(state.current_state.active_buttons, prior_buttons);
+            assert!(!state.state_changed);
+
+            // A separate button report can update output without breaking frame assembly or tracking.
+            processor.process_report(&[2, 1], &mut state);
+            assert_eq!(state.current_state.active_buttons, prior_buttons | 2);
+            state.state_changed = false;
+            processor.process_report(&[1, 0, 1, 5, 200, 210, 2, 0, 1], &mut state);
+            assert_eq!(state.current_state.current_x, expected_x);
+            assert_eq!(state.current_state.current_y, expected_y);
+            assert_eq!(state.current_state.active_buttons, 3);
+            assert!(state.state_changed);
+        }
+    }
+
+    #[test]
+    fn touchscreen_hybrid_frames_switch_primary_only_after_complete_release_frame() {
+        let mut processor = processor_from_descriptor(&hybrid_descriptor(0x04, 1)).unwrap();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 1, 1, 7, 64, 32, 1, 0, 0], &mut state);
+        state.state_changed = false;
+        processor.process_report(&[1, 2, 0, 7, 64, 32, 2, 0, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 1);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 0, 1, 9, 180, 90, 2, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 722);
+        assert_eq!(state.current_state.current_y, 361);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        state.state_changed = false;
+        processor.process_report(&[1, 2, 0, 7, 64, 32, 3, 0, 0], &mut state);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 0, 0, 9, 180, 90, 3, 0, 0], &mut state);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(state.state_changed);
+    }
+
+    #[test]
+    fn hybrid_frames_discard_pending_contacts_on_new_frame_scan_mismatch_and_reset() {
+        for application in [0x04, 0x05] {
+            let mut processor = processor_from_descriptor(&hybrid_descriptor(application, 1)).unwrap();
+            let mut state = CursorState::new();
+            processor.process_report(&[1, 2, 1, 7, 64, 32, 1, 0, 1], &mut state);
+            processor.process_report(&[1, 1, 0, 9, 180, 90, 2, 0, 0], &mut state);
+            assert_eq!(state.current_state.current_x, CENTER);
+            assert_eq!(state.current_state.active_buttons, 0);
+            assert!(!state.state_changed);
+
+            processor.process_report(&[1, 2, 1, 7, 64, 32, 3, 0, 1], &mut state);
+            processor.process_report(&[1, 0, 1, 9, 180, 90, 4, 0, 0], &mut state);
+            assert_eq!(state.current_state.current_x, CENTER);
+            assert_eq!(state.current_state.active_buttons, 0);
+            assert!(!state.state_changed);
+
+            // Even a later matching scan time cannot complete the discarded frame.
+            processor.process_report(&[1, 0, 1, 9, 180, 90, 3, 0, 0], &mut state);
+            assert!(!state.state_changed);
+            processor.process_report(&[1, 2, 1, 7, 64, 32, 5, 0, 1], &mut state);
+            processor.reset(&mut state);
+            processor.process_report(&[1, 0, 1, 9, 180, 90, 5, 0, 0], &mut state);
+            assert_eq!(state.current_state.current_x, CENTER);
+            assert_eq!(state.current_state.active_buttons, 0);
+            assert!(!state.state_changed);
+            processor.process_report(&[1, 1, 1, 7, 66, 34, 6, 0, 1], &mut state);
+            assert_eq!(state.current_state.current_x, if application == 0x04 { 265 } else { CENTER });
+            assert_eq!(state.current_state.current_y, if application == 0x04 { 136 } else { CENTER });
+        }
+    }
+
+    #[test]
+    fn hybrid_frames_reject_invalid_continuations_without_output_changes() {
+        for application in [0x04, 0x05] {
+            for invalid in [&[1, 0, 1, 11, 66, 34, 2, 0, 0][..], &[1, 0, 1, 7, 66][..]] {
+                let mut processor = processor_from_descriptor(&hybrid_descriptor(application, 1)).unwrap();
+                let mut state = CursorState::new();
+                processor.process_report(&[1, 1, 1, 7, 64, 32, 1, 0, 1], &mut state);
+                let prior_x = state.current_state.current_x;
+                let prior_y = state.current_state.current_y;
+                state.state_changed = false;
+                processor.process_report(&[1, 2, 1, 9, 180, 90, 2, 0, 0], &mut state);
+                processor.process_report(invalid, &mut state);
+                assert_eq!(state.current_state.current_x, prior_x);
+                assert_eq!(state.current_state.current_y, prior_y);
+                assert_eq!(state.current_state.active_buttons, 1);
+                assert!(!state.state_changed);
+
+                // The invalid packet discards only assembly, not the last applied primary/baseline.
+                processor.process_report(&[1, 1, 1, 7, 66, 34, 3, 0, 1], &mut state);
+                assert_eq!(state.current_state.current_x, if application == 0x04 { 265 } else { CENTER + 8 });
+                assert_eq!(state.current_state.current_y, if application == 0x04 { 136 } else { CENTER + 8 });
+
+                let prior_x = state.current_state.current_x;
+                let prior_y = state.current_state.current_y;
+                state.state_changed = false;
+                processor.process_report(&[1, 2, 1, 9, 180, 90, 4, 0, 0], &mut state);
+                processor.process_report(invalid, &mut state);
+                processor.process_report(&[1, 0, 1, 7, 68, 36, 4, 0, 1], &mut state);
+                assert_eq!(state.current_state.current_x, prior_x);
+                assert_eq!(state.current_state.current_y, prior_y);
+                assert!(!state.state_changed);
+            }
+        }
+    }
+
+    #[test]
+    fn touchscreen_hybrid_final_packet_ignores_padding_without_scan_time() {
+        let mut processor = touchscreen_processor();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 3, 0, 7, 64, 32, 0, 9, 180, 90], &mut state);
+        assert!(!state.state_changed);
+        // Only the first slot completes this three-contact frame; the second slot is padding.
+        processor.process_report(&[1, 0, 0, 5, 100, 110, 1, 8, 200, 210], &mut state);
+        assert_eq!(state.current_state.current_x, CENTER);
+        assert_eq!(state.current_state.active_buttons, 0);
+        assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn hybrid_frames_are_collection_local() {
+        let mut descriptor = hybrid_descriptor(0x05, 1);
+        descriptor.extend_from_slice(&hybrid_descriptor(0x04, 3));
+        let mut processor = processor_from_descriptor(&descriptor).unwrap();
+        let mut state = CursorState::new();
+        processor.process_report(&[1, 2, 1, 9, 180, 90, 1, 0, 0], &mut state);
+        processor.process_report(&[3, 2, 1, 7, 64, 32, 5, 0, 0], &mut state);
+        assert!(!state.state_changed);
+        processor.process_report(&[3, 0, 0, 9, 100, 110, 5, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 257);
+        assert_eq!(state.current_state.current_y, 128);
+        assert_eq!(state.current_state.active_buttons, 1);
+
+        state.state_changed = false;
+        processor.process_report(&[1, 0, 1, 7, 64, 32, 1, 0, 0], &mut state);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 2, 1, 7, 200, 210, 2, 0, 0], &mut state);
+        assert!(!state.state_changed);
+        processor.process_report(&[1, 0, 1, 9, 182, 92, 2, 0, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 265);
+        assert_eq!(state.current_state.current_y, 136);
+        assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    #[test]
+    fn routing_with_only_scan_time_returns_unsupported() {
+        for application in [0x04, 0x05] {
+            let descriptor = [
+                0x05,
+                0x0d,
+                0x09,
+                application,
+                0xa1,
+                0x01,
+                0x75,
+                0x10,
+                0x95,
+                0x01,
+                0x15,
+                0x00,
+                0x26,
+                0xff,
+                0x7f,
+                0x09,
+                0x56,
+                0x81,
+                0x02,
+                0xc0,
+            ];
+            assert_eq!(processor_from_descriptor(&descriptor).err(), Some(efi::Status::UNSUPPORTED));
+        }
     }
 
     #[test]
