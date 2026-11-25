@@ -20,9 +20,9 @@ use hidparser::{
 
 use super::{
     BUTTON_MAX, BUTTON_MIN, CursorState, DIGITIZER_CONTACT_COUNT, DIGITIZER_CONTACT_IDENTIFIER, DIGITIZER_FINGER,
-    DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_WHEEL, GENERIC_DESKTOP_X,
-    GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerInputFieldHandler, PointerInputSource, ReportHandler,
-    button_field_value, finger,
+    DIGITIZER_SCAN_TIME, DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_WHEEL,
+    GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerInputFieldHandler, PointerInputSource,
+    ReportHandler, finger,
 };
 
 #[derive(Default, Debug)]
@@ -36,6 +36,7 @@ pub(super) struct TouchpadHandler {
     reports: BTreeMap<Option<ReportId>, PointerInputSource>,
     active_buttons: u32,
     tracking: TouchpadState,
+    frame: finger::FrameAssembler,
 }
 
 impl TouchpadHandler {
@@ -53,6 +54,7 @@ impl TouchpadHandler {
             };
             let report_handler = match u32::from(field.usage) {
                 DIGITIZER_CONTACT_COUNT => ReportHandler::ContactCount,
+                DIGITIZER_SCAN_TIME => ReportHandler::ScanTime,
                 DIGITIZER_CONTACT_IDENTIFIER => ReportHandler::ContactIdentifier,
                 GENERIC_DESKTOP_X | GENERIC_DESKTOP_Y | GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => {
                     ReportHandler::Axis
@@ -60,7 +62,7 @@ impl TouchpadHandler {
                 BUTTON_MIN..=BUTTON_MAX | DIGITIZER_SWITCH_MIN..=DIGITIZER_SWITCH_MAX => ReportHandler::Button,
                 _ => continue,
             };
-            let finger_collection = if matches!(report_handler, ReportHandler::ContactCount) {
+            let finger_collection = if matches!(report_handler, ReportHandler::ContactCount | ReportHandler::ScanTime) {
                 None
             } else {
                 field
@@ -98,12 +100,19 @@ impl TouchpadHandler {
                 source_fields.push(entry);
             }
         }
-        if source_fields.is_empty() && finger_groups.is_empty() {
+        if finger_groups.is_empty()
+            && source_fields.iter().all(|field| matches!(field.report_handler, ReportHandler::ScanTime))
+        {
             return None;
         }
         let mut reports = BTreeMap::new();
         reports.insert(report_id, PointerInputSource { fields: source_fields, fingers: finger_groups });
-        Some(Self { reports, active_buttons: 0, tracking: TouchpadState::default() })
+        Some(Self {
+            reports,
+            active_buttons: 0,
+            tracking: TouchpadState::default(),
+            frame: finger::FrameAssembler::default(),
+        })
     }
 
     /// Decodes all fields before applying them so invalid fields cannot partially update pointer state.
@@ -114,30 +123,28 @@ impl TouchpadHandler {
         state: &mut CursorState,
     ) -> Result<(), FieldAccessError> {
         let source = self.reports.get(&report_id).expect("handler registered for routed report ID");
-        let fingers = finger::decode(&source.fields, &source.fingers, report)?;
-        let mut button_mask = 0;
-        let mut button_values = 0;
-
-        // Decode source-wide buttons before applying state; contact fields are handled by finger::decode.
-        for field in &source.fields {
-            if matches!(field.report_handler, ReportHandler::Button) {
-                let value = field.field.value(report)?;
-                if let Some((mask, value)) = button_field_value(&field.field, value) {
-                    button_mask |= mask;
-                    button_values |= value;
-                }
+        let has_fingers = !source.fingers.is_empty();
+        let fingers = match finger::decode(&source.fields, &source.fingers, report) {
+            Ok(fingers) => fingers,
+            Err(error) => {
+                self.frame.reset();
+                return Err(error);
             }
+        };
+        let Some(fingers) = self.frame.push(fingers) else { return Ok(()) };
+        self.active_buttons = (self.active_buttons & !fingers.button_mask) | fingers.button_values;
+        if !has_fingers {
+            return Ok(());
         }
 
         let active_finger = fingers.active_finger(self.tracking.primary_contact_id);
-        self.active_buttons = (self.active_buttons & !button_mask) | button_values;
 
         if let Some((_, sample)) = active_finger
             && let Some(contact_id) = sample.contact_id
             && contact_id >= 0
-            && let (finger::FieldSample::Value(x), finger::FieldSample::Value(y)) = (sample.x, sample.y)
+            && let (finger::FieldSample::Value(x), finger::FieldSample::Value(y)) = (&sample.x, &sample.y)
         {
-            update_touchpad_position(&mut self.tracking, state, contact_id, x.field, x.value, y.field, y.value);
+            update_touchpad_position(&mut self.tracking, state, contact_id, &x.field, x.value, &y.field, y.value);
         } else {
             self.tracking.clear_tracking();
         }
@@ -156,6 +163,7 @@ impl TouchpadHandler {
     pub(super) fn reset(&mut self) {
         self.active_buttons = 0;
         self.tracking.clear_tracking();
+        self.frame.reset();
     }
 
     pub(super) fn merge(&mut self, mut other: Self) {

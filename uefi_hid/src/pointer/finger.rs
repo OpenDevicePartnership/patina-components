@@ -10,7 +10,10 @@ use alloc::{vec, vec::Vec};
 
 use hidparser::{CollectionId, FieldAccessError, VariableField};
 
-use super::{DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, PointerInputFieldHandler, ReportHandler};
+use super::{
+    DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, PointerInputFieldHandler, ReportHandler,
+    button_field_value,
+};
 
 pub(super) struct FingerInputCollection {
     pub(super) collection_id: CollectionId,
@@ -38,31 +41,34 @@ pub(super) enum FieldSample<T> {
     Value(T),
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct AxisSample<'a> {
-    pub(super) field: &'a VariableField,
+pub(super) struct AxisSample {
+    pub(super) field: VariableField,
     pub(super) value: i64,
 }
 
 #[derive(Default)]
-pub(super) struct FingerReportSample<'a> {
+pub(super) struct FingerReportSample {
     pub(super) contact_id: Option<i64>,
     pub(super) tip_switch: FieldSample<bool>,
-    pub(super) x: FieldSample<AxisSample<'a>>,
-    pub(super) y: FieldSample<AxisSample<'a>>,
+    pub(super) x: FieldSample<AxisSample>,
+    pub(super) y: FieldSample<AxisSample>,
 }
 
-pub(super) struct FingerReport<'a> {
-    pub(super) contacts: Vec<(CollectionId, FingerReportSample<'a>)>,
+pub(super) struct FingerReport {
+    pub(super) contacts: Vec<(CollectionId, FingerReportSample)>,
+    contact_count: Option<usize>,
+    scan_time: Option<i64>,
+    pub(super) button_mask: u32,
+    pub(super) button_values: u32,
 }
 
-impl FingerReport<'_> {
+impl FingerReport {
     /// Keeps the previous active contact when possible; otherwise selects the first active contact.
     pub(super) fn active_finger(
         &self,
         previous_contact_id: Option<i64>,
-    ) -> Option<&(CollectionId, FingerReportSample<'_>)> {
-        let is_active = |sample: &FingerReportSample<'_>| match sample.tip_switch {
+    ) -> Option<&(CollectionId, FingerReportSample)> {
+        let is_active = |sample: &FingerReportSample| match sample.tip_switch {
             FieldSample::Absent => sample.contact_id.is_some(),
             FieldSample::Null => false,
             FieldSample::Value(tip_switch) => tip_switch,
@@ -75,13 +81,67 @@ impl FingerReport<'_> {
     }
 }
 
-/// Decodes report-level contact count and the fields belonging to each Finger collection, keeping only the contacts
-/// within Contact Count when it is present.
-pub(super) fn decode<'a>(
+/// Assembles collection-local hybrid frames before either handler applies contact state.
+#[derive(Default)]
+pub(super) struct FrameAssembler {
+    pending: Option<FingerReport>,
+}
+
+impl FrameAssembler {
+    pub(super) fn push(&mut self, mut report: FingerReport) -> Option<FingerReport> {
+        // Separate button-only reports must not interrupt a pending contact frame.
+        if report.contacts.is_empty() {
+            return Some(report);
+        }
+        match report.contact_count {
+            Some(0) => {
+                let Some(mut pending) = self.pending.take() else {
+                    report.contacts.clear();
+                    return Some(report);
+                };
+                if pending.scan_time != report.scan_time {
+                    return None;
+                }
+                let count = pending.contact_count.expect("pending frame has a contact count");
+                report.contacts.truncate(count - pending.contacts.len());
+                pending.contacts.append(&mut report.contacts);
+                pending.button_values = (pending.button_values & !report.button_mask) | report.button_values;
+                pending.button_mask |= report.button_mask;
+                if pending.contacts.len() < count {
+                    self.pending = Some(pending);
+                    None
+                } else {
+                    Some(pending)
+                }
+            }
+            Some(count) => {
+                self.pending = None;
+                report.contacts.truncate(count);
+                if report.contacts.len() < count {
+                    self.pending = Some(report);
+                    None
+                } else {
+                    Some(report)
+                }
+            }
+            None => {
+                self.pending = None;
+                Some(report)
+            }
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// Decodes all contact and source-wide button fields without applying or truncating contact state.
+pub(super) fn decode(
     source_fields: &[PointerInputFieldHandler],
-    groups: &'a [FingerInputCollection],
+    groups: &[FingerInputCollection],
     report: &[u8],
-) -> Result<FingerReport<'a>, FieldAccessError> {
+) -> Result<FingerReport, FieldAccessError> {
     let contact_count_field =
         source_fields.iter().find(|field| matches!(field.report_handler, ReportHandler::ContactCount));
     let contact_count = match contact_count_field {
@@ -94,6 +154,21 @@ pub(super) fn decode<'a>(
         }),
         None => None,
     };
+    let scan_time = match source_fields.iter().find(|field| matches!(field.report_handler, ReportHandler::ScanTime)) {
+        Some(field) => field.field.value(report)?,
+        None => None,
+    };
+    let mut button_mask = 0;
+    let mut button_values = 0;
+    for field in source_fields {
+        if matches!(field.report_handler, ReportHandler::Button) {
+            let value = field.field.value(report)?;
+            if let Some((mask, value)) = button_field_value(&field.field, value) {
+                button_mask |= mask;
+                button_values |= value;
+            }
+        }
+    }
     let mut contacts = Vec::with_capacity(groups.len());
     for group in groups {
         let mut sample = FingerReportSample::default();
@@ -111,24 +186,20 @@ pub(super) fn decode<'a>(
                         None => FieldSample::Null,
                     };
                 }
-                ReportHandler::Button | ReportHandler::ContactCount => {}
+                ReportHandler::Button | ReportHandler::ContactCount | ReportHandler::ScanTime => {}
                 ReportHandler::ContactIdentifier => sample.contact_id = value,
             }
         }
         contacts.push((group.collection_id, sample));
     }
-    if let Some(contact_count) = contact_count {
-        contacts.truncate(contact_count);
-    }
-
-    Ok(FingerReport { contacts })
+    Ok(FingerReport { contacts, contact_count, scan_time, button_mask, button_values })
 }
 
 /// Keeps the first axis sample, including NULL, so duplicate usages cannot replace it.
-fn set_axis_sample<'a>(sample: &mut FieldSample<AxisSample<'a>>, field: &'a VariableField, value: Option<i64>) {
+fn set_axis_sample(sample: &mut FieldSample<AxisSample>, field: &VariableField, value: Option<i64>) {
     if matches!(sample, FieldSample::Absent) {
         *sample = match value {
-            Some(value) => FieldSample::Value(AxisSample { field, value }),
+            Some(value) => FieldSample::Value(AxisSample { field: field.clone(), value }),
             None => FieldSample::Null,
         };
     }
