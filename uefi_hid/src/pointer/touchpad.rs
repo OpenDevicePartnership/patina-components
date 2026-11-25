@@ -19,10 +19,10 @@ use hidparser::{
 };
 
 use super::{
-    AXIS_RESOLUTION, BUTTON_MAX, BUTTON_MIN, CursorState, DIGITIZER_CONTACT_COUNT, DIGITIZER_CONTACT_IDENTIFIER,
-    DIGITIZER_FINGER, DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_WHEEL,
-    GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerInputFieldHandler, PointerInputSource,
-    ReportHandler, button_field_value, finger,
+    BUTTON_MAX, BUTTON_MIN, CursorState, DIGITIZER_CONTACT_COUNT, DIGITIZER_CONTACT_IDENTIFIER, DIGITIZER_FINGER,
+    DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, DIGITIZER_TIP_SWITCH, GENERIC_DESKTOP_WHEEL, GENERIC_DESKTOP_X,
+    GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerInputFieldHandler, PointerInputSource, ReportHandler,
+    button_field_value, finger,
 };
 
 #[derive(Default, Debug)]
@@ -163,10 +163,11 @@ impl TouchpadHandler {
     }
 }
 
-fn normalized_touchpad_position(field: &VariableField, value: i64) -> Option<i64> {
-    let value = value.checked_sub(i32::from(field.logical_minimum) as i64)?;
-    let range = i64::from(field.field_range().filter(|range| *range > 0)?);
-    value.checked_mul(AXIS_RESOLUTION as i64)?.checked_div(range)
+fn normalized_touchpad_position(field: &VariableField, value: i64, resolution: u64) -> Option<i64> {
+    // i128 keeps the product exact for any i64 report value and u32-range configured resolution.
+    let value = i128::from(value) - i128::from(i32::from(field.logical_minimum));
+    let range = i128::from(field.field_range().filter(|range| *range > 0)?);
+    i64::try_from(value * i128::from(resolution) / range).ok()
 }
 
 fn update_touchpad_position(
@@ -178,11 +179,11 @@ fn update_touchpad_position(
     y_field: &VariableField,
     y_value: i64,
 ) {
-    let Some(x) = normalized_touchpad_position(x_field, x_value) else {
+    let Some(x) = normalized_touchpad_position(x_field, x_value, state.resolution.x) else {
         tracking.clear_tracking();
         return;
     };
-    let Some(y) = normalized_touchpad_position(y_field, y_value) else {
+    let Some(y) = normalized_touchpad_position(y_field, y_value, state.resolution.y) else {
         tracking.clear_tracking();
         return;
     };
@@ -212,8 +213,11 @@ fn update_touchpad_position(
 
 impl CursorState {
     fn apply_touchpad_delta(&mut self, delta_x: i64, delta_y: i64) {
-        let current_x = (self.current_state.current_x as i64 + delta_x).clamp(0, AXIS_RESOLUTION as i64) as u64;
-        let current_y = (self.current_state.current_y as i64 + delta_y).clamp(0, AXIS_RESOLUTION as i64) as u64;
+        let apply = |current: u64, delta: i64, max: u64| {
+            (i128::from(current) + i128::from(delta)).clamp(0, i128::from(max)) as u64
+        };
+        let current_x = apply(self.current_state.current_x, delta_x, self.resolution.x);
+        let current_y = apply(self.current_state.current_y, delta_y, self.resolution.y);
         if self.current_state.current_x != current_x || self.current_state.current_y != current_y {
             self.current_state.current_x = current_x;
             self.current_state.current_y = current_y;
@@ -226,5 +230,21 @@ impl TouchpadState {
     fn clear_tracking(&mut self) {
         self.primary_contact_id = None;
         self.scaled_position = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalized_touchpad_position_supports_full_u32_resolution_on_wide_fields() {
+        // Unsigned 32-bit logical range: value * resolution exceeds i64::MAX here.
+        let field = VariableField { logical_minimum: 0.into(), logical_maximum: (-1).into(), ..Default::default() };
+        let resolution = u64::from(u32::MAX);
+
+        assert_eq!(normalized_touchpad_position(&field, i64::from(u32::MAX), resolution), Some(i64::from(u32::MAX)));
+        assert_eq!(normalized_touchpad_position(&field, 0, resolution), Some(0));
+        assert_eq!(normalized_touchpad_position(&field, 1 << 31, resolution), Some(1 << 31));
     }
 }

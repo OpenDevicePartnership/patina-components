@@ -30,6 +30,7 @@ use r_efi::efi;
 use patina::{
     component::{
         component,
+        params::Config,
         service::{
             Service,
             uefi_services::{
@@ -38,7 +39,7 @@ use patina::{
             },
         },
     },
-    error::Result,
+    error::{EfiError, Result},
 };
 
 #[cfg(feature = "ctrl-alt-del")]
@@ -60,6 +61,40 @@ pub struct HidServices {
     pub(crate) tpl: Service<dyn TplServices>,
 }
 
+/// Configuration for [`UefiHidComponent`].
+///
+/// Platforms may register this with `ComponentInfo::configs`; the [`Default`] values are used when no configuration
+/// is registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UefiHidConfig {
+    /// Maximum X coordinate reported through AbsolutePointer. Must be non-zero.
+    pub pointer_x_resolution: u32,
+    /// Maximum Y coordinate reported through AbsolutePointer. Must be non-zero.
+    pub pointer_y_resolution: u32,
+}
+
+impl UefiHidConfig {
+    /// Default maximum X and Y coordinate reported through AbsolutePointer.
+    pub const DEFAULT_POINTER_AXIS_RESOLUTION: u32 = 1024;
+
+    fn validate(&self) -> Result<()> {
+        if self.pointer_x_resolution == 0 || self.pointer_y_resolution == 0 {
+            log::error!("UefiHidConfig: pointer axis resolutions must be non-zero: {:?}", self);
+            return Err(EfiError::InvalidParameter);
+        }
+        Ok(())
+    }
+}
+
+impl Default for UefiHidConfig {
+    fn default() -> Self {
+        Self {
+            pointer_x_resolution: Self::DEFAULT_POINTER_AXIS_RESOLUTION,
+            pointer_y_resolution: Self::DEFAULT_POINTER_AXIS_RESOLUTION,
+        }
+    }
+}
+
 /// UEFI HID Patina component.
 ///
 /// When dispatched, installs a UEFI Driver Binding that consumes HidIo
@@ -70,6 +105,7 @@ pub struct UefiHidComponent;
 impl UefiHidComponent {
     fn entry_point(
         self,
+        config: Config<UefiHidConfig>,
         protocols: Service<dyn ProtocolServices>,
         events: Service<dyn EventServices>,
         timers: Service<dyn TimerEventServices>,
@@ -78,24 +114,22 @@ impl UefiHidComponent {
     ) -> Result<()> {
         #[cfg(feature = "ctrl-alt-del")]
         RUNTIME_SERVICES.store(runtime_services.as_mut_ptr(), core::sync::atomic::Ordering::SeqCst);
-        install_hid_driver_binding(HidServices { protocols, events, timers, tpl })
+        install_hid_driver_binding(HidServices { protocols, events, timers, tpl }, *config)
     }
 }
 
-/// Installs the HID driver binding using the provided services.
+/// Installs the HID driver binding using the provided services and configuration.
 ///
 /// Separated from the component entry point to allow testing with mock services.
-fn install_hid_driver_binding(services: HidServices) -> Result<()> {
-    install_controller_driver(services.protocols, services.tpl, hid::HidDriver::new(services))?;
+fn install_hid_driver_binding(services: HidServices, config: UefiHidConfig) -> Result<()> {
+    config.validate()?;
+    install_controller_driver(services.protocols, services.tpl, hid::HidDriver::with_config(services, config))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod test {
-    use patina::{
-        component::service::uefi_services::{handle::Handle, protocol::ProtocolError},
-        error::EfiError,
-    };
+    use patina::component::service::uefi_services::{handle::Handle, protocol::ProtocolError};
 
     use super::*;
 
@@ -111,7 +145,20 @@ mod test {
                 Ok(handle.unwrap())
             });
         });
-        install_hid_driver_binding(services).expect("install should succeed");
+        install_hid_driver_binding(services, UefiHidConfig::default()).expect("install should succeed");
+    }
+
+    #[test]
+    fn install_hid_binding_rejects_zero_axis_resolution() {
+        for config in [
+            UefiHidConfig { pointer_x_resolution: 0, ..Default::default() },
+            UefiHidConfig { pointer_y_resolution: 0, ..Default::default() },
+        ] {
+            let services = test_stubs::mock_services(|protocols, _, _| {
+                protocols.expect_register_agent().never();
+            });
+            assert_eq!(install_hid_driver_binding(services, config), Err(EfiError::InvalidParameter));
+        }
     }
 
     #[test]
@@ -119,13 +166,13 @@ mod test {
         let services = test_stubs::mock_services(|protocols, _, _| {
             protocols.expect_register_agent().returning(|| Err(ProtocolError::OutOfResources));
         });
-        assert_eq!(install_hid_driver_binding(services), Err(EfiError::OutOfResources));
+        assert_eq!(install_hid_driver_binding(services, UefiHidConfig::default()), Err(EfiError::OutOfResources));
 
         let services = test_stubs::mock_services(|protocols, _, _| {
             protocols.expect_register_agent().returning(|| Ok(Handle::from_raw(0x5678 as efi::Handle).unwrap()));
             protocols.expect_image_handle().times(1).returning(|| Handle::from_raw(0x1234 as efi::Handle).unwrap());
             protocols.expect_install_interface().returning(|_, _, _| Err(ProtocolError::OutOfResources));
         });
-        assert_eq!(install_hid_driver_binding(services), Err(EfiError::OutOfResources));
+        assert_eq!(install_hid_driver_binding(services, UefiHidConfig::default()), Err(EfiError::OutOfResources));
     }
 }

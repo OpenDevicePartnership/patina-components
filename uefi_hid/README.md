@@ -80,6 +80,21 @@ The driver binding will automatically attach to any controller that exposes the 
 HidIo producer (e.g. a USB HID driver) must be present in the platform firmware for this component
 to be functional.
 
+### Configuration
+
+`UefiHidComponent` reads an optional `uefi_hid::UefiHidConfig`. If the platform does not register
+one, the defaults are used. `pointer_x_resolution` and `pointer_y_resolution` set the
+AbsolutePointer `AbsoluteMaxX` and `AbsoluteMaxY` values independently (default `1024` each; must be
+non-zero). The Z axis always uses `1024`.
+
+```rust
+impl ComponentInfo for MyPlatform {
+    fn configs(mut add: Add<Config>) {
+        add.config(uefi_hid::UefiHidConfig { pointer_x_resolution: 1920, pointer_y_resolution: 1080 });
+    }
+}
+```
+
 The `ctrl-alt-del` feature is enabled by default. To disable it:
 
 ```toml
