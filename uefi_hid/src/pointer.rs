@@ -577,6 +577,39 @@ mod test {
         Ok(processor)
     }
 
+    fn fallback_only_processor(
+        application: &[u8],
+        field_page: u8,
+        field_usage: u8,
+        logical_minimum: u8,
+        logical_maximum: u8,
+        input_flags: u8,
+    ) -> PointerProcessor {
+        let mut descriptor = application.to_vec();
+        descriptor.extend_from_slice(&[
+            0xa1,
+            0x01, // COLLECTION (Application)
+            0x85,
+            0x01, //   REPORT_ID (1)
+            0x75,
+            0x08, //   REPORT_SIZE (8)
+            0x95,
+            0x01, //   REPORT_COUNT (1)
+            0x15,
+            logical_minimum,
+            0x25,
+            logical_maximum,
+            0x05,
+            field_page,
+            0x09,
+            field_usage,
+            0x81,
+            input_flags,
+            0xc0, // END_COLLECTION
+        ]);
+        processor_from_descriptor(&descriptor).unwrap()
+    }
+
     fn composite_processor() -> PointerProcessor {
         #[rustfmt::skip]
         const DESCRIPTOR: &[u8] = &[
@@ -684,6 +717,34 @@ mod test {
         assert_eq!(state.current_state.current_x, CENTER + 5);
         assert_eq!(state.current_state.current_y, CENTER - 3);
         assert_eq!(state.current_state.active_buttons, 1);
+    }
+
+    #[test]
+    fn fallback_handles_z_only_wheel_only_and_button_only_descriptors() {
+        const KEYBOARD_APPLICATION: &[u8] = &[0x05, 0x01, 0x09, 0x06]; // Keyboard
+        const VENDOR_APPLICATION: &[u8] = &[0x06, 0x00, 0xff, 0x09, 0x01]; // Vendor-defined
+
+        let cases = [
+            (fallback_only_processor(KEYBOARD_APPLICATION, 0x01, 0x32, 0x00, 0x7f, 0x02), GENERIC_DESKTOP_Z, [1, 127]),
+            (fallback_only_processor(VENDOR_APPLICATION, 0x01, 0x38, 0x81, 0x7f, 0x06), GENERIC_DESKTOP_WHEEL, [1, 5]),
+            (fallback_only_processor(VENDOR_APPLICATION, 0x09, 0x01, 0x00, 0x01, 0x02), BUTTON_MIN, [1, 1]),
+        ];
+
+        for (mut processor, usage, report) in cases {
+            assert_eq!(processor.advertised_usages, BTreeSet::from([Usage::from(usage)]));
+            assert!(matches!(processor.handlers.values().next(), Some(PointerTlcHandler::Fallback(_))));
+            assert_eq!(processor.handlers.len(), 1);
+
+            let mut state = CursorState::new();
+            processor.process_report(&report, &mut state);
+            match usage {
+                GENERIC_DESKTOP_Z => assert_eq!(state.current_state.current_z, Z_AXIS_RESOLUTION),
+                GENERIC_DESKTOP_WHEEL => assert_eq!(state.current_state.current_z, 5),
+                BUTTON_MIN => assert_eq!(state.current_state.active_buttons, 1),
+                _ => unreachable!(),
+            }
+            assert!(state.state_changed);
+        }
     }
 
     fn touchscreen_processor() -> PointerProcessor {
