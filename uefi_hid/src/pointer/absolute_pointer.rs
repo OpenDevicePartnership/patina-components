@@ -23,8 +23,9 @@ use patina::component::service::uefi_services::{
 };
 
 use super::{
-    AXIS_RESOLUTION, BUTTON_MAX, BUTTON_MIN, DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, GENERIC_DESKTOP_WHEEL,
-    GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerHidHandler, PointerProcessor, with_pointer,
+    AxisResolution, BUTTON_MAX, BUTTON_MIN, DIGITIZER_SWITCH_MAX, DIGITIZER_SWITCH_MIN, GENERIC_DESKTOP_WHEEL,
+    GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y, GENERIC_DESKTOP_Z, PointerHidHandler, PointerProcessor, Z_AXIS_RESOLUTION,
+    with_pointer,
 };
 use crate::HidServices;
 use patina::error::EfiError;
@@ -98,18 +99,21 @@ impl AbsolutePointerFfi {
     }
 
     // Initializes the absolute_pointer mode structure.
-    pub(super) fn initialize_mode(processor: &PointerProcessor) -> protocols::absolute_pointer::Mode {
+    pub(super) fn initialize_mode(
+        processor: &PointerProcessor,
+        resolution: AxisResolution,
+    ) -> protocols::absolute_pointer::Mode {
         let mut mode: protocols::absolute_pointer::Mode = Default::default();
 
         if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_X)) {
-            mode.absolute_max_x = AXIS_RESOLUTION;
+            mode.absolute_max_x = resolution.x;
             mode.absolute_min_x = 0;
         } else {
             log::warn!("No x-axis usages found in the report descriptor.");
         }
 
         if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Y)) {
-            mode.absolute_max_y = AXIS_RESOLUTION;
+            mode.absolute_max_y = resolution.y;
             mode.absolute_min_y = 0;
         } else {
             log::warn!("No y-axis usages found in the report descriptor.");
@@ -118,7 +122,7 @@ impl AbsolutePointerFfi {
         if processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_Z))
             || processor.advertised_usages.contains(&Usage::from(GENERIC_DESKTOP_WHEEL))
         {
-            mode.absolute_max_z = AXIS_RESOLUTION;
+            mode.absolute_max_z = Z_AXIS_RESOLUTION;
             mode.absolute_min_z = 0;
         }
 
@@ -268,7 +272,7 @@ mod test {
     use crate::pointer::test::TestPointer;
     use crate::{
         pointer::{
-            AXIS_RESOLUTION, BUTTON_MIN, CENTER, GENERIC_DESKTOP_WHEEL, GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y,
+            BUTTON_MIN, CENTER, DEFAULT_AXIS_RESOLUTION, GENERIC_DESKTOP_WHEEL, GENERIC_DESKTOP_X, GENERIC_DESKTOP_Y,
             GENERIC_DESKTOP_Z,
         },
         test_stubs::{mock_services, test_event, test_handle},
@@ -300,14 +304,30 @@ mod test {
         handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_X));
         handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_Y));
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
-        assert_eq!(mode.absolute_max_x, AXIS_RESOLUTION);
+        assert_eq!(mode.absolute_max_x, DEFAULT_AXIS_RESOLUTION);
         assert_eq!(mode.absolute_min_x, 0);
-        assert_eq!(mode.absolute_max_y, AXIS_RESOLUTION);
+        assert_eq!(mode.absolute_max_y, DEFAULT_AXIS_RESOLUTION);
         assert_eq!(mode.absolute_min_y, 0);
         assert_eq!(mode.absolute_max_z, 0);
         assert_eq!(mode.attributes, 0);
+    }
+
+    #[test]
+    fn initialize_mode_uses_configured_xy_resolution() {
+        let mut processor = PointerProcessor::new();
+        processor.advertised_usages.extend([
+            Usage::from(GENERIC_DESKTOP_X),
+            Usage::from(GENERIC_DESKTOP_Y),
+            Usage::from(GENERIC_DESKTOP_WHEEL),
+        ]);
+
+        let mode = AbsolutePointerFfi::initialize_mode(&processor, AxisResolution { x: 1920, y: 1080 });
+
+        assert_eq!(mode.absolute_max_x, 1920);
+        assert_eq!(mode.absolute_max_y, 1080);
+        assert_eq!(mode.absolute_max_z, Z_AXIS_RESOLUTION);
     }
 
     #[test]
@@ -315,9 +335,9 @@ mod test {
         let mut handler = PointerProcessor::new();
         handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_Z));
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
-        assert_eq!(mode.absolute_max_z, AXIS_RESOLUTION);
+        assert_eq!(mode.absolute_max_z, Z_AXIS_RESOLUTION);
         assert_eq!(mode.absolute_min_z, 0);
     }
 
@@ -326,9 +346,9 @@ mod test {
         let mut handler = PointerProcessor::new();
         handler.advertised_usages.insert(Usage::from(GENERIC_DESKTOP_WHEEL));
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
-        assert_eq!(mode.absolute_max_z, AXIS_RESOLUTION);
+        assert_eq!(mode.absolute_max_z, Z_AXIS_RESOLUTION);
         assert_eq!(mode.absolute_min_z, 0);
     }
 
@@ -338,7 +358,7 @@ mod test {
         handler.advertised_usages.insert(Usage::from(BUTTON_MIN));
         handler.advertised_usages.insert(Usage::from(BUTTON_MIN + 1));
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
         assert_ne!(mode.attributes & protocols::absolute_pointer::SUPPORTS_ALT_ACTIVE, 0);
     }
@@ -348,7 +368,7 @@ mod test {
         let mut handler = PointerProcessor::new();
         handler.advertised_usages.insert(Usage::from(BUTTON_MIN));
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
         assert_eq!(mode.attributes & protocols::absolute_pointer::SUPPORTS_ALT_ACTIVE, 0);
     }
@@ -357,7 +377,7 @@ mod test {
     fn initialize_mode_no_usages_returns_zeroed_mode() {
         let handler = PointerProcessor::new();
 
-        let mode = AbsolutePointerFfi::initialize_mode(&handler);
+        let mode = AbsolutePointerFfi::initialize_mode(&handler, AxisResolution::default());
 
         assert_eq!(mode.absolute_max_x, 0);
         assert_eq!(mode.absolute_max_y, 0);

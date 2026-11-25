@@ -13,7 +13,7 @@ use patina::component::service::uefi_services::{
 };
 
 use crate::{
-    HidServices,
+    HidServices, UefiHidConfig,
     hid_io::{HidReportReceiver, ReceiverFactory, UefiHidIo, protocol::HidIoProtocol},
     keyboard::KeyboardHidHandler,
     pointer::PointerHidHandler,
@@ -22,19 +22,27 @@ use crate::{
 /// Controller driver that consumes HidIo and publishes UEFI input protocols.
 pub struct HidDriver {
     services: HidServices,
+    config: UefiHidConfig,
 }
 
 impl HidDriver {
-    /// Creates a HID controller driver using the supplied UEFI services.
+    /// Creates a HID controller driver using the supplied UEFI services and the default configuration.
     pub fn new(services: HidServices) -> Self {
-        Self { services }
+        Self::with_config(services, UefiHidConfig::default())
+    }
+
+    /// Creates a HID controller driver using the supplied UEFI services and configuration.
+    pub fn with_config(services: HidServices, config: UefiHidConfig) -> Self {
+        Self { services, config }
     }
 
     fn new_receiver_factories(&self, controller: ControllerStateRef<Self>) -> Vec<ReceiverFactory> {
         let services = self.services;
+        let config = self.config;
         alloc::vec![
             Box::new(move |handle, _hid_io, routing| {
-                Ok(PointerHidHandler::new(services, handle, routing, controller)? as Box<dyn HidReportReceiver>)
+                Ok(PointerHidHandler::new(services, handle, routing, controller, &config)?
+                    as Box<dyn HidReportReceiver>)
             }),
             Box::new(move |handle, _hid_io, routing| {
                 Ok(KeyboardHidHandler::new(services, handle, routing, controller)? as Box<dyn HidReportReceiver>)

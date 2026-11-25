@@ -40,7 +40,7 @@ use patina::{
 };
 
 use crate::{
-    HidServices,
+    HidServices, UefiHidConfig,
     hid_io::{HidIo, HidReportReceiver},
 };
 
@@ -61,21 +61,51 @@ const DIGITIZER_FINGER: u32 = 0x000d0022;
 const DIGITIZER_CONTACT_IDENTIFIER: u32 = 0x000d0051;
 const DIGITIZER_CONTACT_COUNT: u32 = 0x000d0054;
 
-// Number of points on the X/Y axis for this implementation.
-const AXIS_RESOLUTION: u64 = 1024;
-const CENTER: u64 = AXIS_RESOLUTION / 2;
+// Number of points on the Z axis; X/Y resolution is configured through `UefiHidConfig`.
+const Z_AXIS_RESOLUTION: u64 = 1024;
+
+#[cfg(test)]
+const DEFAULT_AXIS_RESOLUTION: u64 = UefiHidConfig::DEFAULT_POINTER_AXIS_RESOLUTION as u64;
+#[cfg(test)]
+const CENTER: u64 = DEFAULT_AXIS_RESOLUTION / 2;
+
+// Maximum X/Y coordinates produced by this implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AxisResolution {
+    pub(crate) x: u64,
+    pub(crate) y: u64,
+}
+
+impl From<&UefiHidConfig> for AxisResolution {
+    fn from(config: &UefiHidConfig) -> Self {
+        Self { x: config.pointer_x_resolution.into(), y: config.pointer_y_resolution.into() }
+    }
+}
+
+impl Default for AxisResolution {
+    fn default() -> Self {
+        Self::from(&UefiHidConfig::default())
+    }
+}
 
 /// Mutable pointer state updated during report processing.
 #[derive(Debug)]
 pub(crate) struct CursorState {
     pub(crate) state_changed: bool,
     pub(crate) current_state: protocols::absolute_pointer::State,
+    pub(crate) resolution: AxisResolution,
 }
 
 impl CursorState {
-    // Creates a new CursorState centered at the default position.
+    // Creates a new CursorState with the default resolution.
+    #[cfg(test)]
     fn new() -> Self {
-        let mut state = Self { state_changed: false, current_state: Default::default() };
+        Self::with_resolution(AxisResolution::default())
+    }
+
+    // Creates a new CursorState centered within the given resolution.
+    fn with_resolution(resolution: AxisResolution) -> Self {
+        let mut state = Self { state_changed: false, current_state: Default::default(), resolution };
         state.reset();
         state
     }
@@ -83,34 +113,33 @@ impl CursorState {
     /// Resets the pointer state to the default values.
     pub(crate) fn reset(&mut self) {
         self.current_state = Default::default();
-        self.current_state.current_x = CENTER;
-        self.current_state.current_y = CENTER;
+        self.current_state.current_x = self.resolution.x / 2;
+        self.current_state.current_y = self.resolution.y / 2;
         self.state_changed = false;
     }
 
-    // Helper routine that handles projecting relative and absolute axis reports onto the fixed
-    // absolute report axis that this driver produces.
-    fn resolve_axis(current_value: u64, field: &VariableField, value: i64) -> Option<u64> {
-        if field.attributes.relative {
-            let new_value = current_value as i64 + value;
-            Some(new_value.clamp(0, AXIS_RESOLUTION as i64) as u64)
+    // Helper routine that handles projecting relative and absolute axis reports onto the absolute axis range
+    // `0..=max` that this driver produces.
+    fn resolve_axis(current_value: u64, field: &VariableField, value: i64, max: u64) -> Option<u64> {
+        let max = i128::from(max);
+        let new_value = if field.attributes.relative {
+            i128::from(current_value) + i128::from(value)
         } else {
-            let mut new_value = value;
-            new_value = new_value.checked_sub(i32::from(field.logical_minimum) as i64)?;
-            new_value = (new_value * AXIS_RESOLUTION as i64 * 1000) / (field.field_range()? as i64 * 1000);
-            Some(new_value.clamp(0, AXIS_RESOLUTION as i64) as u64)
-        }
+            let offset = i128::from(value) - i128::from(i32::from(field.logical_minimum));
+            offset * max / i128::from(field.field_range()?)
+        };
+        Some(new_value.clamp(0, max) as u64)
     }
 
     // Updates the axis value from the given report field.
     fn axis_handler(&mut self, field: &VariableField, value: i64) {
-        let current_value = match field.usage.into() {
-            GENERIC_DESKTOP_X => &mut self.current_state.current_x,
-            GENERIC_DESKTOP_Y => &mut self.current_state.current_y,
-            GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => &mut self.current_state.current_z,
+        let (current_value, max) = match field.usage.into() {
+            GENERIC_DESKTOP_X => (&mut self.current_state.current_x, self.resolution.x),
+            GENERIC_DESKTOP_Y => (&mut self.current_state.current_y, self.resolution.y),
+            GENERIC_DESKTOP_Z | GENERIC_DESKTOP_WHEEL => (&mut self.current_state.current_z, Z_AXIS_RESOLUTION),
             _ => return,
         };
-        if let Some(new_value) = Self::resolve_axis(*current_value, field, value)
+        if let Some(new_value) = Self::resolve_axis(*current_value, field, value, max)
             && *current_value != new_value
         {
             *current_value = new_value;
@@ -134,8 +163,8 @@ pub(crate) struct PointerContext {
 }
 
 impl PointerContext {
-    fn new(processor: PointerProcessor) -> Self {
-        Self { processor, cursor_state: CursorState::new(), absolute_pointer: None }
+    fn new(processor: PointerProcessor, resolution: AxisResolution) -> Self {
+        Self { processor, cursor_state: CursorState::with_resolution(resolution), absolute_pointer: None }
     }
 
     fn process_report(&mut self, report: &[u8]) {
@@ -384,12 +413,14 @@ impl PointerHidHandler {
         controller: Handle,
         routing: &DescriptorRouting<'_>,
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
+        config: &UefiHidConfig,
     ) -> Result<Box<Self>, EfiError> {
+        let resolution = AxisResolution::from(config);
         let mut processor = PointerProcessor::new();
         processor.process_routing(routing)?;
 
         let handler = Box::new(Self {
-            state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor)),
+            state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor, resolution)),
             services,
         });
         if let Err(status) = handler.install_protocol_interface(controller_ref) {
@@ -420,7 +451,8 @@ impl PointerHidHandler {
     }
 
     fn initialize_mode(&self) -> Result<protocols::absolute_pointer::Mode, EfiError> {
-        Ok(AbsolutePointerFfi::initialize_mode(&self.state.checked_lock()?.processor))
+        let state = self.state.checked_lock()?;
+        Ok(AbsolutePointerFfi::initialize_mode(&state.processor, state.cursor_state.resolution))
     }
 
     fn uninstall_protocol_interface(&self, controller: Handle) -> Result<(), EfiError> {
@@ -476,7 +508,11 @@ mod test {
             assert_eq!(harness.start(), efi::Status::SUCCESS);
             let handler = Box::new(PointerHidHandler {
                 services,
-                state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor)),
+                state: TplMutex::new(
+                    services.tpl,
+                    Tpl::NOTIFY,
+                    PointerContext::new(processor, AxisResolution::default()),
+                ),
             });
             let root = NonNull::from(handler.as_ref());
             harness.replace_receivers(alloc::vec![handler]);
@@ -937,6 +973,30 @@ mod test {
     }
 
     #[test]
+    fn touchpad_motion_uses_independent_xy_resolution() {
+        let mut processor = touchpad_processor();
+        let mut state = CursorState::with_resolution(AxisResolution { x: 2048, y: 512 });
+        assert_eq!(state.current_state.current_x, 1024);
+        assert_eq!(state.current_state.current_y, 256);
+
+        // A two-unit raw movement on both 2047-unit axes moves X by two output units and Y by none.
+        processor.process_report(&[1, 1, 1, 7, 0xe8, 0x03, 0xe8, 0x03, 0xff, 0x07, 0], &mut state);
+        processor.process_report(&[1, 1, 1, 7, 0xea, 0x03, 0xea, 0x03, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 1026);
+        assert_eq!(state.current_state.current_y, 256);
+
+        // Motion clamps to each configured axis maximum.
+        processor.process_report(&[1, 1, 1, 7, 0, 0, 0, 0, 0xff, 0x07, 0], &mut state);
+        processor.process_report(&[1, 1, 1, 7, 0xff, 0x07, 0xff, 0x07, 0xff, 0x07, 0], &mut state);
+        assert_eq!(state.current_state.current_x, 2048);
+        assert_eq!(state.current_state.current_y, 512);
+
+        processor.reset(&mut state);
+        assert_eq!(state.current_state.current_x, 1024);
+        assert_eq!(state.current_state.current_y, 256);
+    }
+
+    #[test]
     fn touchpad_rejects_invalid_and_short_reports_without_state_changes() {
         let mut processor = touchpad_processor();
         let mut state = CursorState::new();
@@ -1273,8 +1333,13 @@ mod test {
             [0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x30, 0x15, 0, 0x26, 0xff, 0, 0x75, 8, 0x95, 1, 0x81, 2, 0xc0];
         let descriptor = hidparser::parse_report_descriptor(&MOUSE_X_DESCRIPTOR).unwrap();
         let routing = DescriptorRouting::new(&descriptor);
-        let result =
-            PointerHidHandler::new(services, crate::test_stubs::test_handle(2), &routing, fixture.controller_ref());
+        let result = PointerHidHandler::new(
+            services,
+            crate::test_stubs::test_handle(2),
+            &routing,
+            fixture.controller_ref(),
+            &UefiHidConfig::default(),
+        );
         assert!(matches!(result, Err(EfiError::AccessDenied)));
         assert_eq!(closes.get(), 2);
     }
@@ -1366,6 +1431,27 @@ mod test {
         state.state_changed = false;
         state.axis_handler(&field, 128);
         assert!(!state.state_changed);
+    }
+
+    #[test]
+    fn axis_handler_uses_independent_xy_resolution() {
+        let mut state = CursorState::with_resolution(AxisResolution { x: 1920, y: 1080 });
+        assert_eq!(state.current_state.current_x, 960);
+        assert_eq!(state.current_state.current_y, 540);
+
+        state.axis_handler(&absolute_field(GENERIC_DESKTOP_X, 0..8, 255), 255);
+        state.axis_handler(&absolute_field(GENERIC_DESKTOP_Y, 0..8, 255), 255);
+        assert_eq!(state.current_state.current_x, 1920);
+        assert_eq!(state.current_state.current_y, 1080);
+
+        state.axis_handler(&relative_field(GENERIC_DESKTOP_X, 0..8, -127, 127), -2000);
+        state.axis_handler(&relative_field(GENERIC_DESKTOP_Y, 0..8, -127, 127), -500);
+        assert_eq!(state.current_state.current_x, 0);
+        assert_eq!(state.current_state.current_y, 580);
+
+        // Z is not affected by X/Y configuration.
+        state.axis_handler(&relative_field(GENERIC_DESKTOP_Z, 0..8, -127, 127), 2000);
+        assert_eq!(state.current_state.current_z, Z_AXIS_RESOLUTION);
     }
 
     // --- routing and report-processing tests ---
