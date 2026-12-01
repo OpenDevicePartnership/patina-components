@@ -40,8 +40,8 @@ impl HidDriver {
         let services = self.services;
         let config = self.config;
         alloc::vec![
-            Box::new(move |handle, _hid_io, routing| {
-                Ok(PointerHidHandler::new(services, handle, routing, controller, &config)?
+            Box::new(move |handle, hid_io, routing| {
+                Ok(PointerHidHandler::new(services, handle, hid_io, routing, controller, &config)?
                     as Box<dyn HidReportReceiver>)
             }),
             Box::new(move |handle, _hid_io, routing| {

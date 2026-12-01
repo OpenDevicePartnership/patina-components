@@ -87,6 +87,10 @@ pub trait HidIo {
     fn get_report_descriptor(&self) -> Result<ReportDescriptor, EfiError>;
     /// Sends an output report to the device.
     fn set_output_report(&self, id: Option<u8>, report: &[u8]) -> Result<(), EfiError>;
+    /// Reads a feature report from the device into `report`, which excludes the report ID byte.
+    fn get_feature_report(&self, id: Option<u8>, report: &mut [u8]) -> Result<(), EfiError>;
+    /// Sends a feature report to the device.
+    fn set_feature_report(&self, id: Option<u8>, report: &[u8]) -> Result<(), EfiError>;
 }
 
 // -- ReportQueue ----------------------------------------------------------
@@ -524,6 +528,49 @@ pub(crate) mod test {
             Ok(())
         );
         assert_eq!(harness.stop(), efi::Status::SUCCESS);
+    }
+
+    #[test]
+    fn hid_io_set_feature_report_uses_feature_report_type() {
+        extern "efiapi" fn set_report(
+            _: *const HidIoProtocol,
+            id: u8,
+            report_type: HidReportType,
+            size: usize,
+            buffer: *mut c_void,
+        ) -> efi::Status {
+            assert_eq!(id, 3);
+            assert_eq!(report_type, HidReportType::Feature);
+            // SAFETY: HidIo::set_feature_report provides a buffer valid for the supplied length.
+            assert_eq!(unsafe { core::slice::from_raw_parts(buffer.cast::<u8>(), size) }, [3, 0]);
+            efi::Status::SUCCESS
+        }
+        let mut source = Source::new(false);
+        source.protocol.set_report = set_report;
+        assert_eq!(source.protocol.set_feature_report(Some(3), &[3, 0]), Ok(()));
+    }
+
+    #[test]
+    fn hid_io_get_feature_report_uses_feature_report_type() {
+        extern "efiapi" fn get_report(
+            _: *const HidIoProtocol,
+            id: u8,
+            report_type: HidReportType,
+            size: usize,
+            buffer: *mut c_void,
+        ) -> efi::Status {
+            assert_eq!(id, 3);
+            assert_eq!(report_type, HidReportType::Feature);
+            assert_eq!(size, 2);
+            // SAFETY: HidIo::get_feature_report provides a buffer valid for the supplied length.
+            unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), size) }.copy_from_slice(&[5, 1]);
+            efi::Status::SUCCESS
+        }
+        let mut source = Source::new(false);
+        source.protocol.get_report = get_report;
+        let mut report = [0u8; 2];
+        assert_eq!(source.protocol.get_feature_report(Some(3), &mut report), Ok(()));
+        assert_eq!(report, [5, 1]);
     }
 
     #[test]

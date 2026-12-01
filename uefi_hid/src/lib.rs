@@ -71,6 +71,17 @@ pub struct UefiHidConfig {
     pub pointer_x_resolution: u32,
     /// Maximum Y coordinate reported through AbsolutePointer. Must be non-zero.
     pub pointer_y_resolution: u32,
+    /// Input mode requested from Precision Touchpads. When `None`, the device's current mode is left unchanged.
+    pub touchpad_mode: Option<TouchpadMode>,
+}
+
+/// Input mode requested from Precision Touchpads through the Device Configuration Input Mode feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchpadMode {
+    /// Report through the touchpad's Mouse collection.
+    Mouse,
+    /// Report contacts through the Precision Touchpad collection.
+    Ptp,
 }
 
 impl UefiHidConfig {
@@ -91,6 +102,7 @@ impl Default for UefiHidConfig {
         Self {
             pointer_x_resolution: Self::DEFAULT_POINTER_AXIS_RESOLUTION,
             pointer_y_resolution: Self::DEFAULT_POINTER_AXIS_RESOLUTION,
+            touchpad_mode: None,
         }
     }
 }

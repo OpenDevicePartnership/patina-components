@@ -63,6 +63,8 @@ pub struct DescriptorRouting<'a> {
     pub output_reports: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
     /// Feature-report fields for each supported collection and report ID.
     pub features: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
+    /// Feature-report fields for all application collections, including those without dedicated handlers.
+    pub application_features: BTreeMap<(CollectionId, Option<ReportId>), ReportPlan<'a>>,
 }
 
 impl<'a> DescriptorRouting<'a> {
@@ -82,6 +84,7 @@ impl<'a> DescriptorRouting<'a> {
             application_input_reports: Self::plan_reports(&descriptor.input_reports, &application_collections),
             output_reports: Self::plan_reports(&descriptor.output_reports, &collections),
             features: Self::plan_reports(&descriptor.features, &collections),
+            application_features: Self::plan_reports(&descriptor.features, &application_collections),
         }
     }
 
