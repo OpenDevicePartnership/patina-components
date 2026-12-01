@@ -87,10 +87,22 @@ one, the defaults are used. `pointer_x_resolution` and `pointer_y_resolution` se
 AbsolutePointer `AbsoluteMaxX` and `AbsoluteMaxY` values independently (default `1024` each; must be
 non-zero). The Z axis always uses `1024`.
 
+`touchpad_mode` optionally selects the input mode requested from Precision Touchpads through the
+Device Configuration collection's Input Mode feature: `TouchpadMode::Mouse` (Input Mode 0) or
+`TouchpadMode::Ptp` (Input Mode 3). When `None` (the default), the driver leaves the device's mode
+unchanged. Only Input Mode is changed: if its feature report also carries other fields (such as the
+Surface and Button switches), the driver reads the current report first and leaves the mode unchanged
+if that read fails. Mouse and Touchpad collection reports are handled in either mode, so input continues if a
+device rejects or ignores the request. The mode is not restored when the driver stops.
+
 ```rust
 impl ComponentInfo for MyPlatform {
     fn configs(mut add: Add<Config>) {
-        add.config(uefi_hid::UefiHidConfig { pointer_x_resolution: 1920, pointer_y_resolution: 1080 });
+        add.config(uefi_hid::UefiHidConfig {
+            pointer_x_resolution: 1920,
+            pointer_y_resolution: 1080,
+            touchpad_mode: Some(uefi_hid::TouchpadMode::Ptp),
+        });
     }
 }
 ```

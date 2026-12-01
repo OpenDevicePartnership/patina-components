@@ -66,14 +66,41 @@ fn get_report_descriptor_impl(hid_io: &HidIoProtocol) -> Result<ReportDescriptor
     hidparser::parse_report_descriptor(&buffer).map_err(|_| EfiError::DeviceError)
 }
 
-/// Sends an output report through the HidIo protocol.
-fn set_output_report_impl(hid_io: &HidIoProtocol, id: Option<u8>, report: &[u8]) -> Result<(), EfiError> {
+/// Reads a report of the given type through the HidIo protocol.
+fn get_report_impl(
+    hid_io: &HidIoProtocol,
+    id: Option<u8>,
+    report_type: HidReportType,
+    report: &mut [u8],
+) -> Result<(), EfiError> {
+    // SAFETY: hid_io points to a valid HidIoProtocol; report buffer and size are valid.
+    match unsafe {
+        (hid_io.get_report)(
+            hid_io as *const HidIoProtocol,
+            id.unwrap_or(0),
+            report_type,
+            report.len(),
+            report.as_mut_ptr() as *mut c_void,
+        )
+    } {
+        efi::Status::SUCCESS => Ok(()),
+        err => Err(err.into()),
+    }
+}
+
+/// Sends a report of the given type through the HidIo protocol.
+fn set_report_impl(
+    hid_io: &HidIoProtocol,
+    id: Option<u8>,
+    report_type: HidReportType,
+    report: &[u8],
+) -> Result<(), EfiError> {
     // SAFETY: hid_io points to a valid HidIoProtocol; report buffer and size are valid.
     match unsafe {
         (hid_io.set_report)(
             hid_io as *const HidIoProtocol,
             id.unwrap_or(0),
-            HidReportType::OutputReport,
+            report_type,
             report.len(),
             report.as_ptr() as *mut c_void,
         )
@@ -89,6 +116,14 @@ impl HidIo for HidIoProtocol {
     }
 
     fn set_output_report(&self, id: Option<u8>, report: &[u8]) -> Result<(), EfiError> {
-        set_output_report_impl(self, id, report)
+        set_report_impl(self, id, HidReportType::OutputReport, report)
+    }
+
+    fn get_feature_report(&self, id: Option<u8>, report: &mut [u8]) -> Result<(), EfiError> {
+        get_report_impl(self, id, HidReportType::Feature, report)
+    }
+
+    fn set_feature_report(&self, id: Option<u8>, report: &[u8]) -> Result<(), EfiError> {
+        set_report_impl(self, id, HidReportType::Feature, report)
     }
 }

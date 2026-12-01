@@ -12,6 +12,7 @@
 pub(crate) mod absolute_pointer;
 mod fallback;
 mod finger;
+mod input_mode;
 mod mouse;
 mod touchpad;
 mod touchscreen;
@@ -413,6 +414,7 @@ impl PointerHidHandler {
     pub(crate) fn new(
         services: HidServices,
         controller: Handle,
+        hid_io: &dyn HidIo,
         routing: &DescriptorRouting<'_>,
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
         config: &UefiHidConfig,
@@ -420,6 +422,7 @@ impl PointerHidHandler {
         let resolution = AxisResolution::from(config);
         let mut processor = PointerProcessor::new();
         processor.process_routing(routing)?;
+        input_mode::apply(routing, hid_io, config.touchpad_mode);
 
         let handler = Box::new(Self {
             state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor, resolution)),
@@ -1633,6 +1636,7 @@ mod test {
         let result = PointerHidHandler::new(
             services,
             crate::test_stubs::test_handle(2),
+            &crate::hid_io::MockHidIo::new(),
             &routing,
             fixture.controller_ref(),
             &UefiHidConfig::default(),
