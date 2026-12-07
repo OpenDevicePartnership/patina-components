@@ -1,0 +1,155 @@
+# @file crate-publish.yml
+#
+# Publishes one crate to crates.io when its automation-created release PR is merged into main.
+# Creates a crate-specific version tag without creating a GitHub Release.
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+name: Publish Component Release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: component-release-publish-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-pr:
+    if: >-
+      github.repository_owner == 'OpenDevicePartnership' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    outputs:
+      should-publish: ${{ steps.author.outputs.should-publish }}
+    steps:
+      - name: Generate automation token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PATINA_AUTOMATION_APPLICATION_ID }}
+          private-key: ${{ secrets.PATINA_AUTOMATION_APPLICATION_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Check release PR author
+        id: author
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          script: |
+            const shouldPublish = context.payload.pull_request.user.login === `${process.env.APP_SLUG}[bot]`;
+            core.setOutput('should-publish', shouldPublish);
+            if (!shouldPublish) {
+              core.notice('Skipping publication: the release PR was not created by the automation app.');
+            }
+
+  publish:
+    needs: check-pr
+    if: needs.check-pr.outputs.should-publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout merged release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Download Rust tools
+        uses: OpenDevicePartnership/patina-devops/.github/actions/rust-tool-cache@37902f7991125091a91ca4054395d2d65576a7f5 # v0.3.16
+
+      - name: Get release crate and version
+        id: release
+        env:
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [[ ! "$RELEASE_BRANCH" =~ ^release/([A-Za-z0-9][A-Za-z0-9_-]*)/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Expected a release/<crate>/<version> branch."
+            exit 1
+          fi
+          crate="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          manifest_version=$(cargo metadata --no-deps --format-version 1 |
+            jq -er --arg name "$crate" '.packages[] | select(.name == $name) | .version')
+          if [[ "$manifest_version" != "$version" ]]; then
+            echo "::error::The merged crate version does not match the release branch."
+            exit 1
+          fi
+          tag="$crate-v$version"
+          tagged=false
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [[ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+              echo "::error::The release tag already points to a different commit."
+              exit 1
+            fi
+            tagged=true
+          fi
+          {
+            echo "crate=$crate"
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "tagged=$tagged"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already published
+        id: registry
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CRATE_NAME: ${{ steps.release.outputs.crate }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        with:
+          script: |
+            const name = process.env.CRATE_NAME;
+            const version = process.env.RELEASE_VERSION;
+            const response = await fetch(`https://crates.io/api/v1/crates/${name}/${version}`, {
+              headers: { 'User-Agent': 'patina-components-release (https://github.com/OpenDevicePartnership/patina-components)' },
+            });
+            if (response.status === 404) {
+              core.setOutput('published', false);
+            } else {
+              if (!response.ok) {
+                throw new Error(`crates.io version lookup failed: HTTP ${response.status}`);
+              }
+              const data = await response.json();
+              if (data.version?.crate !== name || data.version?.num !== version || data.version?.yanked !== false) {
+                throw new Error('The crates.io response does not match an unyanked release of this crate version.');
+              }
+              core.info(`${name} ${version} is already published; skipping publication.`);
+              core.setOutput('published', true);
+            }
+
+      - name: Publish selected crate
+        if: steps.registry.outputs.published != 'true'
+        env:
+          CRATE_NAME: ${{ steps.release.outputs.crate }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.PATINA_CRATES_IO_TOKEN }}
+        run: cargo release publish --package "$CRATE_NAME" --registry crates-io --allow-branch HEAD --execute --no-confirm
+
+      - name: Tag published crate
+        if: steps.release.outputs.tagged != 'true'
+        env:
+          CRATE_NAME: ${{ steps.release.outputs.crate }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git config user.name "patina-automation[bot]"
+          git config user.email "patina-automation[bot]@users.noreply.github.com"
+          cargo release tag --package "$CRATE_NAME" --tag-name "$RELEASE_TAG" --allow-branch HEAD --execute --no-confirm
+
+      - name: Push release tag
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git push origin "refs/tags/$RELEASE_TAG"

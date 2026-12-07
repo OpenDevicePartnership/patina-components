@@ -1,0 +1,157 @@
+# @file crate-version-update.yml
+#
+# Manually bumps one publishable crate with cargo-release and opens a version-update PR.
+# The PR includes editable release notes; merging it triggers the separate publishing workflow.
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+name: Create Crate Version Update PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: Cargo package name to release
+        required: true
+        type: string
+      bump:
+        description: Version increment
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: component-release-prepare-${{ inputs.crate }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository_owner == 'OpenDevicePartnership' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate automation token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PATINA_AUTOMATION_APPLICATION_ID }}
+          private-key: ${{ secrets.PATINA_AUTOMATION_APPLICATION_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Check for an existing release PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CRATE_NAME: ${{ inputs.crate }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo, state: 'open', base: context.payload.repository.default_branch,
+            });
+            const existing = pulls.find(pr =>
+              pr.head.repo?.full_name === context.payload.repository.full_name &&
+              pr.head.ref.startsWith(`release/${process.env.CRATE_NAME}/`));
+            if (existing) {
+              throw new Error(`An open release PR already exists: ${existing.html_url}`);
+            }
+
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Download Rust tools
+        uses: OpenDevicePartnership/patina-devops/.github/actions/rust-tool-cache@37902f7991125091a91ca4054395d2d65576a7f5 # v0.3.16
+
+      - name: Prepare version bump
+        id: release
+        env:
+          CRATE_NAME: ${{ inputs.crate }}
+          VERSION_BUMP: ${{ inputs.bump }}
+        run: |
+          previous_version=$(cargo metadata --no-deps --format-version 1 |
+            jq -er --arg name "$CRATE_NAME" '
+              .packages[] | select(.name == $name) |
+              select(.publish == null or (.publish | index("crates-io"))) | .version') || {
+            echo "::error::Select a workspace crate that is publishable to crates.io."
+            exit 1
+          }
+          if [[ ! "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Only stable crate versions are supported."
+            exit 1
+          fi
+          cargo release version "$VERSION_BUMP" --package "$CRATE_NAME" --execute --no-confirm
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -er --arg name "$CRATE_NAME" '.packages[] | select(.name == $name) | .version')
+          manifest=$(cargo metadata --no-deps --format-version 1 |
+            jq -er --arg name "$CRATE_NAME" '.packages[] | select(.name == $name) | .manifest_path')
+          {
+            echo "previous-version=$previous_version"
+            echo "version=$version"
+            echo "manifest=$manifest"
+            echo "branch=release/$CRATE_NAME/$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push release branch
+        env:
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+          CRATE_NAME: ${{ inputs.crate }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_MANIFEST: ${{ steps.release.outputs.manifest }}
+        run: |
+          git config user.name "patina-automation[bot]"
+          git config user.email "patina-automation[bot]@users.noreply.github.com"
+          git switch -c "$RELEASE_BRANCH"
+          git add -- "$RELEASE_MANIFEST"
+          git commit -m "chore: release $CRATE_NAME v$RELEASE_VERSION"
+          git push origin "HEAD:refs/heads/$RELEASE_BRANCH"
+
+      - name: Open release PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CRATE_NAME: ${{ inputs.crate }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          PREVIOUS_VERSION: ${{ steps.release.outputs.previous-version }}
+          VERSION_BUMP: ${{ inputs.bump }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const fs = require('node:fs');
+            const name = process.env.CRATE_NAME;
+            const version = process.env.RELEASE_VERSION;
+            const body = fs.readFileSync('.github/pull_request_template.md', 'utf8')
+              .replace('<_Include a description of the change and why this change was made._>',
+                `Release \`${name}\` from \`${process.env.PREVIOUS_VERSION}\` to \`${version}\`.\n\n` +
+                `Merging publishes only this crate to crates.io and creates \`${name}-v${version}\`. ` +
+                'No GitHub Release is created.')
+              .replace('<_Describe the test(s) that were run to verify the changes._>',
+                `Passed: \`cargo release version ${process.env.VERSION_BUMP} --package ${name} --execute --no-confirm\`.\n\n` +
+                'The normal PR CI checks must pass before merging. Publishing verifies the packaged crate build.')
+              .replace('<_Describe how these changes should be integrated. Use N/A if nothing is required._>',
+                'Fill in the Release Notes section below; automation commits those notes to the crate README on this PR. ' +
+                'Merge after reviewing the version bump, README changelog entry, and CI results. ' +
+                'The Publish Component Release workflow publishes the merged commit.') +
+              '\n\n## Release Notes\n\n' +
+              '<!-- release-notes:start -->\n' +
+              '<!-- Replace this comment with user-facing changes, including breaking changes and migration steps. -->\n' +
+              '<!-- release-notes:end -->\n';
+            const { data: pr } = await github.rest.pulls.create({
+              ...context.repo, head: process.env.RELEASE_BRANCH,
+              base: context.payload.repository.default_branch,
+              title: `chore: release ${name} v${version}`, body,
+            });
+            core.notice(`Release PR: ${pr.html_url}`);

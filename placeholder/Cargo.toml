@@ -1,7 +1,7 @@
 [package]
 name = "placeholder"
 description = "Placeholder crate to be deleted once components are added"
-version.workspace = true
+version = "0.0.1"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,4 +13,3 @@ ci_features = []
 doc = []
 std = []
 test-runner = []
-
