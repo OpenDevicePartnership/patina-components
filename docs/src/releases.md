@@ -14,6 +14,11 @@ versions. This prohibits cross-component dependencies regardless of whether they
 path; it is not just a restriction on local path dependencies. Dependencies on crates outside this repository are
 allowed.
 
+Put shared service API definitions in a common location, such as the
+[Patina SDK](https://github.com/OpenDevicePartnership/patina/tree/main/sdk), so service providers and consumers can
+depend on the API without depending on one another's component crates. Keep service implementations in their
+respective component crates.
+
 Crates with `publish = false`, including the placeholder, cannot be released.
 
 ## Stabilization Plan
@@ -86,3 +91,8 @@ accepts an existing tag only when it points to the same merged commit. Do not mo
 just to retry a failed tag push.
 
 If source changes are necessary, prepare a new version-bump PR.
+
+## GitHub Releases
+
+This repository does not publish GitHub Releases or maintain release drafts. Crates are published independently to
+crates.io, release notes live in each crate's `CHANGELOG.md`, and Git tags identify released versions.
