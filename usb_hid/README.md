@@ -1,5 +1,7 @@
 # USB HID
 
+[Changelog](CHANGELOG.md)
+
 ## Overview
 
 This Patina component provides USB Human Interface Device support for UEFI by consuming the
@@ -47,12 +49,7 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 To include `usb_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add the dependency to the binary crate's `Cargo.toml`:
-
-   ```toml
-   [dependencies]
-   usb_hid = { version = "20" }
-   ```
+1. Add `usb_hid` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
@@ -76,3 +73,12 @@ Unit tests use `mockall` and `patina`'s mock UEFI services:
 ```sh
 cargo test -p usb_hid
 ```
+
+## Stabilization Plan
+
+Before an initial `1.0.0` release:
+
+- No interface or design changes are currently planned. Stabilization depends on validating compatibility with
+  `uefi_hid` once its report-handling changes are complete.
+
+A release date has not been set.
