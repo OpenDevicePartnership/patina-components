@@ -18,11 +18,11 @@
 //!
 //! Reports received before controller-state publication by ControllerDriver are discarded.
 //!
-//! ## Traits
+//! ## Internal Traits
 //!
-//! - [`HidIo`] — narrow, receiver-facing interface for reading descriptors and
-//!   sending output reports.
-//! - [`HidReportReceiver`] — interface for logic that receives HID reports.
+//! - `HidIo` — narrow, receiver-facing interface for reading descriptors and
+//!   exchanging output and feature reports.
+//! - `HidReportReceiver` — interface for logic that receives HID reports.
 //!
 //! ## License
 //!
@@ -60,7 +60,7 @@ use patina::{
 
 /// Interface for logic that receives HID reports from a device.
 #[cfg_attr(test, automock)]
-pub trait HidReportReceiver: Any {
+pub(crate) trait HidReportReceiver: Any {
     /// Passes an incoming report to the receiver for processing.
     fn receive_report(&self, report: &[u8], hid_io: &dyn HidIo);
     /// Releases this controller's published interfaces and events, retaining resources on failure for a later retry.
@@ -74,15 +74,15 @@ pub trait HidReportReceiver: Any {
 /// Returns the receiver on success, or an error if the device is not supported
 /// by this receiver type (e.g. wrong report descriptor). Each factory borrows the same
 /// pre-parsed descriptor routing; receivers must own any metadata needed after initialization.
-pub type ReceiverFactory =
+pub(crate) type ReceiverFactory =
     Box<dyn FnOnce(Handle, &dyn HidIo, &DescriptorRouting<'_>) -> Result<Box<dyn HidReportReceiver>, EfiError>>;
 
 /// Receiver-facing interface for interacting with a HID device.
 ///
 /// Provides read-only access to the report descriptor and the ability to send
-/// output reports (e.g. keyboard LED state). Does not manage device lifecycle.
+/// output reports (e.g. keyboard LED state) and exchange feature reports. Does not manage device lifecycle.
 #[cfg_attr(test, automock)]
-pub trait HidIo {
+pub(crate) trait HidIo {
     /// Returns the parsed report descriptor for the device.
     fn get_report_descriptor(&self) -> Result<ReportDescriptor, EfiError>;
     /// Sends an output report to the device.

@@ -749,7 +749,7 @@ impl KeyboardHidHandler {
     }
 
     /// Sets the keyboard toggle state and sends updated LED reports to the device.
-    pub fn set_key_toggle_state(&self, toggle_state: u8, hid_io: &dyn HidIo) -> Result<(), EfiError> {
+    pub(crate) fn set_key_toggle_state(&self, toggle_state: u8, hid_io: &dyn HidIo) -> Result<(), EfiError> {
         let output_reports = {
             let state = &mut *self.state.checked_lock()?;
             state.key_queue.set_key_toggle_state(toggle_state);
