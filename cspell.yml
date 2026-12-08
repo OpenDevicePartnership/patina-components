@@ -28,6 +28,8 @@ minWordLength: 5
 caseSensitive: false
 allowCompoundWords: true
 words:
+  - "CoSWID"
+  - "CycloneDX"
   - "Depex"
   - "Deque"
   - "descs"
@@ -36,12 +38,14 @@ words:
   - "gread"
   - "guids"
   - "gwrite"
+  - "joeyvagedes"
   - "lctrl"
   - "lshift"
   - "mdbook"
   - "NOERROR"
   - "numlock"
   - "numpad"
+  - "OEMID"
   - "Pread"
   - "Pwrite"
   - "rlibs"
