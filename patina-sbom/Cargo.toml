@@ -1,0 +1,38 @@
+[package]
+name = "patina-sbom"
+version = "0.1.0"
+rust-version = "1.95"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme = "README.md"
+description = "SBOM ACPI table publication at Ready to Boot."
+keywords = ["uefi", "firmware", "edk2", "sbom"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sbom-acpi-decode"
+path = "bin/decode.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "sbom-acpi-dump"
+path = "bin/dump.rs"
+required-features = ["std"]
+
+[dependencies]
+patina = { git = "https://github.com/javagedes/patina", branch = "personal/joeyvagedes/sbom", features = ["alloc", "unstable-sbom"] }
+log = { version = "0.4", default-features = false }
+zerocopy = "0.8"
+
+[dev-dependencies]
+mockall = "0.15.0"
+patina = { git = "https://github.com/javagedes/patina", branch = "personal/joeyvagedes/sbom", features = ["mockall"] }
+patina_dxe_core = { git = "https://github.com/javagedes/patina", branch = "personal/joeyvagedes/sbom" }
+
+[features]
+std = []
+ci_features = []

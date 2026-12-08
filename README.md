@@ -26,6 +26,10 @@ Based on this evaluation, other components might move to this repository in the 
 - [Getting Started with Patina Components](https://opendevicepartnership.github.io/patina/component/getting_started.html)
 - [Maintainer Guide: Releasing a Component](https://opendevicepartnership.github.io/patina-components/releases.html)
 
+## Components
+
+- [patina-sbom](patina-sbom/README.md): Collects firmware SBOM entries and publishes a combined ACPI SBOM table.
+
 ## Quick Start
 
 ### Build
