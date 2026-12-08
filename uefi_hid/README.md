@@ -1,5 +1,7 @@
 # UEFI HID
 
+[Changelog](CHANGELOG.md)
+
 ## Overview
 
 This Patina component provides Human Interface Device (HID) support for UEFI. It consumes the
@@ -61,12 +63,7 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 To include `uefi_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add the dependency to the binary crate's `Cargo.toml`:
-
-   ```toml
-   [dependencies]
-   uefi_hid = { version = "20" }
-   ```
+1. Add `uefi_hid` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
@@ -100,3 +97,14 @@ Unit tests use `mockall` and `patina`'s mock UEFI services:
 ```sh
 cargo test -p uefi_hid
 ```
+
+## Stabilization Plan
+
+Before an initial `1.0.0` release:
+
+- Make keyboard and pointer report handling aware of HID top-level collections (TLCs), including
+  Precision Touchpad collections.
+- Add `patina_test` test cases to verify runtime handling (especially asynchronous report handling)
+  in a live environment. This is contingent on patina feature request [OpenDevicePartnership/patina#2012](https://github.com/OpenDevicePartnership/patina/issues/2012)
+
+A release date has not been set; these milestones determine readiness.

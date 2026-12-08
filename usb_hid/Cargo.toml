@@ -1,7 +1,8 @@
 [package]
 name = "usb_hid"
 description = "USB HID driver that produces the HidIo protocol as a Patina component."
-version.workspace = true
+version = "0.0.0"
+readme = "README.md"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,10 +17,10 @@ ci_features = []
 std = ["patina/std"]
 
 [dependencies]
-log = { workspace = true }
-patina = { workspace = true, features = ["alloc"] }
-r-efi = { workspace = true }
+log = { version = "0.4", default-features = false }
+patina = { version = "24.6.0", features = ["alloc"] }
+r-efi = { version = "7", default-features = false }
 
 [dev-dependencies]
-mockall = { workspace = true }
-patina = { workspace = true, features = ["mockall"] }
+mockall = { version = "0.13.0" }
+patina = { version = "24.6.0", features = ["mockall"] }
