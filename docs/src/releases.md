@@ -84,4 +84,5 @@ If publication or tagging fails, rerun the failed jobs on the original **Publish
 correcting credentials or registry access. The workflow checks crates.io to skip an already published version, and
 accepts an existing tag only when it points to the same merged commit. Do not move release tags or bump the version
 just to retry a failed tag push.
+
 If source changes are necessary, prepare a new version-bump PR.
