@@ -1,0 +1,183 @@
+# @file crate-release-check.yml
+#
+# Checks manually updated crate versions and their CHANGELOG.md entries on pull requests.
+# Reused by publishing to validate the exact changes merged into main.
+#
+# Copyright (c) Microsoft Corporation.
+# SPDX-License-Identifier: Apache-2.0
+name: Check Crate Release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  workflow_call:
+    inputs:
+      base-sha:
+        description: Commit before the merged changes
+        required: true
+        type: string
+      head-sha:
+        description: Commit containing the merged changes
+        required: true
+        type: string
+    outputs:
+      should-publish:
+        description: Whether one publishable crate has a new version
+        value: ${{ jobs.check-release.outputs.should-publish }}
+      crate:
+        description: Cargo package name to publish
+        value: ${{ jobs.check-release.outputs.crate }}
+      version:
+        description: Version to publish
+        value: ${{ jobs.check-release.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  check-release:
+    name: Crate Release
+    runs-on: ubuntu-latest
+    outputs:
+      should-publish: ${{ steps.release.outputs.should-publish }}
+      crate: ${{ steps.release.outputs.crate }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout changes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head-sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Rust tools
+        uses: OpenDevicePartnership/patina-devops/.github/actions/rust-tool-cache@37902f7991125091a91ca4054395d2d65576a7f5 # v0.3.16
+
+      - name: Check crate versions and changelog
+        id: release
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base-sha }}
+          HEAD_SHA: ${{ inputs.head-sha || github.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          import tomllib
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          def packages(directory):
+              result = subprocess.check_output(
+                  ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=directory, text=True
+              )
+              metadata = json.loads(result)
+              members = set(metadata["workspace_members"])
+              return {pkg["name"]: pkg for pkg in metadata["packages"] if pkg["id"] in members}
+
+          def version_parts(version):
+              if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+                  raise ValueError(f"Only stable major.minor.patch versions are supported: {version}")
+              return tuple(map(int, version.split(".")))
+
+          def sections(text):
+              headings = []
+              offset = 0
+              fence = None
+              for line in text.splitlines(keepends=True):
+                  marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+                  if marker:
+                      if fence is None:
+                          fence = marker[1]
+                      elif marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                          fence = None
+                  elif fence is None:
+                      heading = re.match(r"^ {0,3}(#{1,2})[ \t]+(.*?)[ \t]*#*[ \t]*$", line.rstrip("\r\n"))
+                      if heading:
+                          headings.append((heading[1], heading[2], offset, offset + len(line)))
+                  offset += len(line)
+              return headings
+
+          def check_changelog(manifest, version):
+              changelog = manifest.parent / "CHANGELOG.md"
+              if not changelog.is_file():
+                  raise ValueError(f"Add {changelog} with release notes for {version}.")
+              text = re.sub(r"<!--[\s\S]*?-->", "", changelog.read_text(encoding="utf-8"))
+              headings = sections(text)
+              pending = [item for item in headings if item[:2] == ("##", "Since Last Release")]
+              entries = [item for item in headings if item[:2] == ("##", version)]
+              if len(pending) != 1:
+                  raise ValueError(f"{changelog} must contain exactly one ## Since Last Release section.")
+              if len(entries) != 1:
+                  raise ValueError(f"{changelog} must contain exactly one ## {version} release entry.")
+              entry = entries[0]
+              end = next((item[2] for item in headings if item[2] > entry[2]), len(text))
+              notes = re.sub(r"(?m)^ {0,3}#{1,6}[ \t]+.*$", "", text[entry[3]:end])
+              if not any(char.isalnum() for char in notes):
+                  raise ValueError(f"Add meaningful release notes under ## {version} in {changelog}.")
+
+          def main():
+              # PR checks compare the proposed merge to its actual first parent, not a stale base SHA.
+              base = os.environ["BASE_SHA"] or git("rev-parse", "HEAD^1")
+              head = os.environ["HEAD_SHA"]
+              if git("rev-parse", "HEAD") != head:
+                  raise ValueError("The checked-out commit does not match the changes being validated.")
+              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+                  subprocess.run(["git", "worktree", "add", "--detach", directory, base], check=True)
+                  try:
+                      previous = packages(directory)
+                  finally:
+                      subprocess.run(["git", "worktree", "remove", "--force", directory], check=True)
+              current = packages(Path.cwd())
+              releases = []
+              for name, pkg in current.items():
+                  if pkg["publish"] is not None and "crates-io" not in pkg["publish"]:
+                      continue
+                  old = previous.get(name)
+                  if old and old["version"] == pkg["version"]:
+                      continue
+                  manifest = Path(pkg["manifest_path"]).relative_to(Path.cwd())
+                  package = tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]
+                  if not isinstance(package.get("version"), str):
+                      raise ValueError(f"{manifest} must declare its version explicitly, not inherit it.")
+                  version = pkg["version"]
+                  major, minor, patch = version_parts(version)
+                  if old:
+                      old_major, old_minor, old_patch = version_parts(old["version"])
+                      allowed = {
+                          (old_major, old_minor, old_patch + 1),
+                          (old_major, old_minor + 1, 0),
+                          (old_major + 1, 0, 0),
+                      }
+                      if (major, minor, patch) not in allowed:
+                          raise ValueError(
+                              f"{name}: {old['version']} -> {version} is not one patch, minor, or major bump."
+                          )
+                  elif version == "0.0.0":
+                      continue
+                  releases.append((name, version, manifest))
+              if len(releases) > 1:
+                  raise ValueError("Update at most one publishable crate version per PR.")
+              for name, version, manifest in releases:
+                  check_changelog(manifest, version)
+                  print(f"Release validated: {name} {version}")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  output.write(f"should-publish={'true' if releases else 'false'}\n")
+                  if releases:
+                      name, version, _ = releases[0]
+                      output.write(f"crate={name}\nversion={version}\n")
+              if not releases:
+                  print("No crate version change to publish.")
+
+          try:
+              main()
+          except ValueError as error:
+              print(f"::error::{error}")
+              raise SystemExit(1)
+          PY
