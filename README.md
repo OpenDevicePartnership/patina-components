@@ -24,6 +24,7 @@ Based on this evaluation, other components might move to this repository in the 
 - [Patina](https://github.com/OpenDevicePartnership/patina)
 - [Patina Documentation](https://opendevicepartnership.github.io/patina/)
 - [Getting Started with Patina Components](https://opendevicepartnership.github.io/patina/component/getting_started.html)
+- [Maintainer Guide: Releasing a Component](https://opendevicepartnership.github.io/patina-components/releases.html)
 
 ## Quick Start
 
