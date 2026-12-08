@@ -129,8 +129,6 @@ cargo test -p uefi_hid
 
 Before an initial `1.0.0` release:
 
-- Make keyboard and pointer report handling aware of HID top-level collections (TLCs), including
-  Precision Touchpad collections.
 - Add `patina_test` test cases to verify runtime handling (especially asynchronous report handling)
   in a live environment. This is contingent on patina feature request [OpenDevicePartnership/patina#2012](https://github.com/OpenDevicePartnership/patina/issues/2012)
 
