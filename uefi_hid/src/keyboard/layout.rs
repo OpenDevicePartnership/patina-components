@@ -10,6 +10,8 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+#![expect(clippy::redundant_field_names, reason = "scroll's Pread derive generates redundant field names")]
+
 use alloc::{format, string::String, vec, vec::Vec};
 use core::mem;
 
