@@ -1,0 +1,24 @@
+[package]
+name = "patina_random"
+version = "0.1.0"
+license.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+repository.workspace = true
+description = "Random number generation components and infrastructure for Patina."
+
+[dependencies]
+patina = { path = "../../patina/sdk/patina", features = ["alloc"] }
+patina_test = { workspace = true }
+log = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+mockall = { version = "0.15.0" }
+patina = { path = "../../patina/sdk/patina", features = ["mockall"] }
+
+[features]
+ci_features = []
+std = ["patina/std"]
+
+[lints]
+workspace = true
