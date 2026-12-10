@@ -18,6 +18,7 @@ use patina::{
 /// There is no ACPI description header. The entry's header and payload lengths exclude
 /// any trailing HOB alignment padding.
 pub const SBOM_HOB_GUID: BinaryGuid = BinaryGuid::from_string("16797303-315f-41d3-bf33-3df925756f05");
+const HOB_ALIGNMENT: usize = 8;
 
 /// An owned SBOM entry parsed from a guided HOB identified by [`SBOM_HOB_GUID`].
 ///
@@ -43,13 +44,19 @@ impl FromHob for SbomHob {
 
     fn parse(bytes: &[u8]) -> Result<Self, HobParseError> {
         let (entry, padding) = SbomEntryView::parse_prefix(bytes).map_err(hob_parse_error)?;
-        let padding_length = (8 - entry.as_bytes().len() % 8) % 8;
-        if !padding.is_empty() && padding.len() != padding_length {
+        let expected_padding_length = alignment_padding(entry.as_bytes().len());
+        if !padding.is_empty() && padding.len() != expected_padding_length {
             return Err(HobParseError::Invalid("unexpected bytes after the SBOM entry"));
         }
 
         Ok(Self { bytes: entry.as_bytes().into() })
     }
+
+}
+
+fn alignment_padding(length: usize) -> usize {
+    let remainder = length % HOB_ALIGNMENT;
+    if remainder == 0 { 0 } else { HOB_ALIGNMENT - remainder }
 }
 
 fn hob_parse_error(error: AcpiParseError) -> HobParseError {
@@ -196,5 +203,14 @@ mod tests {
         let mut bytes = [0u8; 36];
         bytes[..4].copy_from_slice(b"SBOM");
         assert!(SbomHob::parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_alignment_padding() {
+        assert_eq!(alignment_padding(0), 0);
+        assert_eq!(alignment_padding(1), 7);
+        assert_eq!(alignment_padding(7), 1);
+        assert_eq!(alignment_padding(8), 0);
+        assert_eq!(alignment_padding(13), 3);
     }
 }
