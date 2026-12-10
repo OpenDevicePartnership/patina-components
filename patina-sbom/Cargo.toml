@@ -6,21 +6,16 @@ repository.workspace = true
 license.workspace = true
 edition.workspace = true
 readme = "README.md"
-description = "SBOM ACPI table publication at Ready to Boot."
-keywords = ["uefi", "firmware", "edk2", "sbom"]
+description = "SBOM ACPI table publication before ExitBootServices."
+keywords = ["uefi", "firmware", "sbom"]
 categories = ["embedded", "no-std", "hardware-support"]
 
 [lints]
 workspace = true
 
 [[bin]]
-name = "sbom-acpi-decode"
-path = "bin/decode.rs"
-required-features = ["std"]
-
-[[bin]]
-name = "sbom-acpi-dump"
-path = "bin/dump.rs"
+name = "sbom-acpi"
+path = "bin/sbom.rs"
 required-features = ["std"]
 
 [dependencies]

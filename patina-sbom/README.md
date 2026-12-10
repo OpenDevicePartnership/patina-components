@@ -2,7 +2,7 @@
 
 The Patina SBOM component collects Software Bill of Materials (SBOM) entries from
 pre-DXE firmware and loaded UEFI images. It publishes a combined ACPI SBOM table at
-ReadyToBoot so the operating system can discover the firmware's SBOM data.
+Before ExitBootServices so the operating system can discover the firmware's SBOM data.
 
 See the [changelog](CHANGELOG.md) for release notes.
 
@@ -15,7 +15,7 @@ formats may change to reflect specification feedback.
 ## Capabilities
 
 - Collects single-entry SBOM GUID HOBs produced before DXE.
-- Discovers SBOM protocols associated with loaded images at ReadyToBoot.
+- Discovers SBOM protocols associated with loaded images at Before ExitBootServices.
 - Builds an ACPI SBOM table with platform-provided OEM and creator metadata.
 - Publishes the checksummed table through `EFI_ACPI_TABLE_PROTOCOL.InstallAcpiTable`.
 - Supports SBOM entry revisions R1 through R5.
@@ -75,7 +75,7 @@ impl ComponentInfo for YourPlatform {
 
 ### EDK II Platform Changes
 
-Ensure the platform provides `EFI_ACPI_TABLE_PROTOCOL` before ReadyToBoot. If a provider is already present, use it.
+Ensure the platform provides `EFI_ACPI_TABLE_PROTOCOL` before ExitBootServices. If a provider is already present, use it.
 Otherwise, add EDK II's
 `MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf` to the platform DSC:
 
@@ -91,7 +91,7 @@ INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
 ```
 
 Use the platform's existing library mappings and ACPI PCD settings, and ensure the driver dispatches before
-ReadyToBoot.
+the Before ExitBootServices notification.
 
 ### SBOM Data Sources
 
@@ -117,8 +117,8 @@ need per-image sections.
 
 ## Table Publication
 
-During dispatch, the component copies the HOB entries and registers a ReadyToBoot notification
-at TPL Callback. On the first signal, while Boot Services allocations are available, it collects
+During dispatch, the component copies the HOB entries and registers an `EFI_EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES`
+notification at TPL Callback. On the first signal, while Boot Services allocations are available, it collects
 the image protocols and deduplicates entries based on their raw bytes before constructing
 the table. Malformed protocol entries are logged and skipped.
 
@@ -127,38 +127,42 @@ construction buffer. No table is published when there are no entries.
 
 Publication is attempted only once. The notification closes its event after the attempt, and
 repeated signals are ignored even if publication failed. Discovery, event-registration, and
-installation errors are reported. The component does not replace an existing SBOM table or
-include entries discovered after its first ReadyToBoot notification.
+installation errors are reported. The component does not replace an existing SBOM table.
+Collection includes images loaded after ReadyToBoot but before the Before ExitBootServices notification.
+Entries discovered after this notification are not included; ordering among callbacks in the same event group is
+not guaranteed.
 
-## Host Tools
+## Host Tool
 
-The `std` feature enables two standalone host binaries, without changing the firmware library:
+Build the `sbom-acpi` host tool using the repository's build task, which enables the required `std` feature:
 
 ```text
-cargo build -p patina-sbom --features std --bins
+cargo make build patina-sbom
 ```
 
-- `sbom-acpi-decode <table.bin>` validates a saved ACPI SBOM table and prints its ACPI header,
-  entry headers, and payload bytes in hexadecimal. Payloads retain their original compression.
-- `sbom-acpi-dump <output.bin>` captures the running system's SBOM table using the Windows
-  firmware-table API or Linux `/sys/firmware/acpi/tables/SBOM`. Linux may require elevated
-  read permissions. The tool validates the table before saving and requires a new output path.
+Run `sbom-acpi` without arguments to inspect the running system's table, or pass a saved table to decode it offline.
+Add `--save <output.bin>` to preserve the validated raw table without overwriting an existing file.
+The report includes the ACPI header, entry metadata, and payload bytes in hexadecimal; payloads are not decompressed.
 
 For example, after building on Windows:
 
 ```text
-target\debug\sbom-acpi-dump.exe sbom.bin
-target\debug\sbom-acpi-decode.exe sbom.bin
+target\debug\sbom-acpi.exe
+target\debug\sbom-acpi.exe --save sbom.bin
+target\debug\sbom-acpi.exe sbom.bin
 ```
 
-Both tools report malformed tables and operating-system errors with a nonzero exit status.
+Windows live reads do not normally require elevation. Linux live reads require permission to read
+`/sys/firmware/acpi/tables/SBOM`, which may require `sudo`. Offline decoding does not require firmware access.
+The tool reports malformed tables and operating-system errors with a nonzero exit status.
+See the [host tool README](bin/README.md) for details.
 
 ## Platform Verification
 
 1. Build the platform with this component registered.
 2. Ensure an ACPI table protocol provider is in the firmware image and prepare at least one valid HOB or image entry.
-3. Boot through ReadyToBoot and check firmware logs for discovery or ACPI installation errors.
-4. Use `sbom-acpi-dump` and `sbom-acpi-decode` to confirm that the published table has the expected OEM metadata and
+3. Boot into the operating system through ExitBootServices and check firmware logs for discovery or ACPI installation errors.
+4. Use `sbom-acpi` to confirm that the published table has the expected OEM metadata and
    entries. If no valid entries are supplied, no SBOM table is expected.
 
 These platform checks complement the crate's unit tests; host tests alone do not validate DSC/FDF integration or

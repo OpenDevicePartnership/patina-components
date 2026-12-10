@@ -2,7 +2,7 @@
 //!
 //! ## License
 //!
-//! Copyright (C) Microsoft Corporation.
+//! Copyright (c) Microsoft Corporation.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
@@ -54,11 +54,7 @@ impl FromHob for SbomHob {
 
 fn hob_parse_error(error: AcpiParseError) -> HobParseError {
     match error {
-        AcpiParseError::BufferTooSmall { expected, actual } => HobParseError::BufferTooSmall {
-            // The HOB error cannot represent a required length larger than usize.
-            expected: usize::try_from(expected).unwrap_or(usize::MAX),
-            actual,
-        },
+        AcpiParseError::BufferTooSmall { expected, actual } => HobParseError::BufferTooSmall { expected, actual },
         AcpiParseError::InvalidField { field, .. } => HobParseError::Invalid(field),
         AcpiParseError::UnsupportedRevision(_) => HobParseError::Invalid("unsupported SBOM entry revision"),
         AcpiParseError::InvalidLayout => HobParseError::Invalid("invalid ACPI structure layout"),
@@ -150,7 +146,7 @@ mod tests {
             HobParseError::Invalid("invalid ACPI structure layout")
         );
         assert_eq!(
-            hob_parse_error(AcpiParseError::BufferTooSmall { expected: u64::MAX, actual: 10 }),
+            hob_parse_error(AcpiParseError::BufferTooSmall { expected: usize::MAX, actual: 10 }),
             HobParseError::BufferTooSmall { expected: usize::MAX, actual: 10 }
         );
         assert_eq!(

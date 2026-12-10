@@ -1,12 +1,13 @@
-//! Component publishing an SBOM ACPI table at Ready to Boot.
+//! Component publishing an SBOM ACPI table before ExitBootServices.
 //!
-//! Copyright (C) Microsoft Corporation.
+//! Copyright (c) Microsoft Corporation.
 //! SPDX-License-Identifier: Apache-2.0
 
 use crate::hob::SbomHob;
 use alloc::vec::Vec;
-use core::mem::size_of;
+use core::{mem::size_of, ptr::NonNull};
 use patina::{
+    BinaryGuid,
     component::{
         component,
         hob::Hob,
@@ -21,18 +22,19 @@ use patina::{
     },
     error::EfiError,
     guid::CALLER_ID,
+    standard::efi,
+    uefi::acpi_table::AcpiTableProtocol,
     uefi::acpi_table::{
         ACPI_CHECKSUM_OFFSET, AcpiDescriptionHeader,
         sbom::{ACPI_SBOM_TABLE_REVISION, ACPI_SBOM_TABLE_SIGNATURE, SbomEntryView},
     },
-    uefi::{acpi_table::AcpiTableProtocol, event::READY_TO_BOOT_EVENT_GROUP_GUID},
     vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID,
 };
 use zerocopy::IntoBytes;
 
 const DEDUPLICATION_MEASUREMENT: &str = "SbomDeduplication";
 
-/// Publishes a combined ACPI SBOM table once, at Ready to Boot.
+/// Publishes a combined ACPI SBOM table once, before ExitBootServices.
 pub struct SbomComponent {
     header: AcpiDescriptionHeader,
 }
@@ -75,14 +77,18 @@ impl SbomComponent {
                 append_entry(&mut entries, hob.entry().as_bytes())?;
             }
         }
-        events.on_event_group_self_managed(READY_TO_BOOT_EVENT_GROUP_GUID, Tpl::Callback, move |event| {
-            if let Err(error) = publish(self.header, &mut entries, &protocols, performance.as_ref()) {
-                log::error!("SBOM: failed to publish ACPI table: {error}");
-            }
-            if let Err(error) = events.close_event(event) {
-                log::error!("SBOM: failed to close Ready to Boot event: {error:?}");
-            }
-        })?;
+        events.on_event_group_self_managed(
+            BinaryGuid(efi::EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES),
+            Tpl::Callback,
+            move |event| {
+                if let Err(error) = publish(self.header, &mut entries, &protocols, performance.as_ref()) {
+                    log::error!("SBOM: failed to publish ACPI table: {error}");
+                }
+                if let Err(error) = events.close_event(event) {
+                    log::error!("SBOM: failed to close Before ExitBootServices event: {error:?}");
+                }
+            },
+        )?;
         Ok(())
     }
 }
@@ -95,10 +101,11 @@ fn publish(
 ) -> Result<(), EfiError> {
     for handle in protocols.locate_handles(SBOM_PROTOCOL_GUID)? {
         let interface = protocols.interface_on_handle(handle, SBOM_PROTOCOL_GUID)?;
+        let pointer = NonNull::new(interface.as_raw().cast()).ok_or(EfiError::InvalidParameter)?;
         // SAFETY: The SBOM provider guarantees a readable header and complete declared payload. At TPL Callback,
         // image-unload application code cannot run while this immediate copy is performed.
         // The pointer is used only here and is never retained after the notification.
-        match unsafe { SbomEntryView::from_raw(interface.as_raw().cast()) } {
+        match unsafe { SbomEntryView::from_raw(pointer) } {
             Ok(entry) => append_entry(entries, entry.as_bytes())?,
             Err(error) => log::warn!("SBOM: ignoring invalid entry on handle {handle:?}: {error}"),
         }
@@ -234,7 +241,7 @@ mod tests {
     fn events() -> MockEventServices {
         let mut events = MockEventServices::new();
         events.expect_create_event_for_group().times(1).returning(|group, tpl, mut callback| {
-            assert_eq!(group, READY_TO_BOOT_EVENT_GROUP_GUID);
+            assert_eq!(group, BinaryGuid(efi::EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES));
             assert_eq!(tpl, Tpl::Callback);
             let event = Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap();
             callback(event);
