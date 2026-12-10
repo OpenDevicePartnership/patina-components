@@ -201,6 +201,35 @@ fn dispatch_reports(reports: &[Vec<u8>], receivers: &[Box<dyn HidReportReceiver>
 
 // -- UefiHidIo --------------------------------------------------------------
 
+fn validate_report_ids(descriptor: &ReportDescriptor) -> Result<(), EfiError> {
+    let report_ids = descriptor
+        .input_reports
+        .iter()
+        .chain(&descriptor.output_reports)
+        .chain(&descriptor.features)
+        .map(|report| report.report_id);
+    let mut numbered = false;
+    let mut unnumbered = false;
+    for id in report_ids {
+        match id {
+            Some(id) => {
+                if !(1..=u8::MAX as u32).contains(&u32::from(id)) {
+                    log::error!("UEFI HID: report ID is outside the valid range 1..=255");
+                    return Err(EfiError::DeviceError);
+                }
+                numbered = true;
+            }
+            None => unnumbered = true,
+        }
+    }
+    // HID 1.11 section 6.2.2.7 requires IDs on all report types and collections if used anywhere.
+    if numbered && unnumbered {
+        log::error!("UEFI HID: descriptor mixes numbered and unnumbered reports");
+        return Err(EfiError::DeviceError);
+    }
+    Ok(())
+}
+
 /// HID device using UEFI services to interact with HidIo controllers.
 ///
 /// Reports are buffered in a [`TplMutex`]-protected queue and processed at
@@ -229,7 +258,8 @@ impl UefiHidIo {
 
     /// Initializes receivers and callbacks while ControllerDriver holds the controller's HidIo usage.
     ///
-    /// Reads and parses the report descriptor once and shares the resulting routing with every receiver factory.
+    /// Reads and parses the report descriptor once, validates report IDs across all report types and collections,
+    /// and shares the resulting routing with every receiver factory.
     pub(crate) fn new(
         services: HidServices,
         controller: ControllerStateRef<crate::hid::HidDriver>,
@@ -240,6 +270,7 @@ impl UefiHidIo {
         let mut device = Self { report_queue };
         let initialize = (|| {
             let descriptor = hid_io.get_report_descriptor()?;
+            validate_report_ids(&descriptor)?;
             let routing = DescriptorRouting::new(&descriptor);
             let receivers: Vec<_> = receiver_factories
                 .into_iter()
@@ -483,6 +514,99 @@ pub(crate) mod test {
             })
             .unwrap();
         assert_eq!(harness.stop(), efi::Status::SUCCESS);
+    }
+
+    #[test]
+    fn start_rejects_mixed_report_ids_before_creating_receivers() {
+        for main_item in [0x81, 0x91, 0xb1] {
+            for numbered_pointer in [false, true] {
+                #[rustfmt::skip]
+                let unrelated = [
+                    0x75, 0x08,       // REPORT_SIZE (8)
+                    0x95, 0x01,       // REPORT_COUNT (1)
+                    0x06, 0x00, 0xff, // USAGE_PAGE (Vendor Defined)
+                    0x09, 0x01,       // USAGE (Vendor Usage 1)
+                    0xa1, 0x01,       // COLLECTION (Application)
+                    main_item, 0x01,  // INPUT/OUTPUT/FEATURE (Constant)
+                    0xc0,             // END_COLLECTION
+                ];
+                let mut source = Source::new(false);
+                let (unnumbered, numbered): (&[u8], &[u8]) = if numbered_pointer {
+                    (&unrelated, &POINTER_DESCRIPTOR)
+                } else {
+                    (&POINTER_DESCRIPTOR, &unrelated)
+                };
+                source.descriptor = unnumbered.to_vec();
+                source.descriptor.extend_from_slice(&[0x85, 0x01]); // REPORT_ID (1)
+                source.descriptor.extend_from_slice(numbered);
+                let harness = managed_with(&source, false, false, |_, events, _| {
+                    events.expect_create_event().never();
+                    events.expect_create_wait_event().never();
+                });
+                assert_eq!(harness.start(), efi::Status::DEVICE_ERROR);
+                assert!(harness.driver.controllers().is_empty());
+                assert!(source.callback.get().is_none());
+                assert_eq!(source.unregisters.get(), 0);
+                assert_eq!(harness.closes.get(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn start_accepts_consistent_report_ids_across_report_types() {
+        for id in [None, Some(1), Some(255)] {
+            let mut source = Source::new(false);
+            source.descriptor.clear();
+            if let Some(id) = id {
+                source.descriptor.extend_from_slice(&[0x85, id]);
+            }
+            source.descriptor.extend_from_slice(&POINTER_DESCRIPTOR);
+            if id.is_some() {
+                source.descriptor.extend_from_slice(&[0x85, 0x02]);
+            }
+            source.descriptor.extend_from_slice(&[0x91, 0x01]); // OUTPUT (Constant)
+            if id.is_some() {
+                source.descriptor.extend_from_slice(&[0x85, 0x03]);
+            }
+            source.descriptor.extend_from_slice(&[0xb1, 0x01]); // FEATURE (Constant)
+            let harness = managed(&source, false, false);
+            assert_eq!(harness.start(), efi::Status::SUCCESS);
+            assert_eq!(harness.stop(), efi::Status::SUCCESS);
+        }
+    }
+
+    #[test]
+    fn start_rejects_zero_and_out_of_range_report_ids() {
+        for id in [0u16, 256] {
+            let mut source = Source::new(false);
+            source.descriptor = vec![0x86, id as u8, (id >> 8) as u8];
+            source.descriptor.extend_from_slice(&POINTER_DESCRIPTOR);
+            let harness = managed(&source, false, false);
+            assert_eq!(harness.start(), efi::Status::DEVICE_ERROR);
+            assert!(harness.driver.controllers().is_empty());
+            assert!(source.callback.get().is_none());
+        }
+    }
+
+    #[test]
+    fn report_id_validation_includes_failed_reports() {
+        for main_item in [0x81, 0x91, 0xb1] {
+            // An unnumbered report missing Report Size, followed by a valid numbered pointer report.
+            let mut bytes = vec![0x95, 0x01, main_item, 0x01, 0x85, 0x01];
+            bytes.extend_from_slice(&POINTER_DESCRIPTOR);
+            let descriptor = hidparser::parse_report_descriptor(&bytes).unwrap();
+            let bad_reports: Vec<_> = descriptor
+                .bad_input_reports
+                .iter()
+                .chain(&descriptor.bad_output_reports)
+                .chain(&descriptor.bad_features)
+                .collect();
+            assert_eq!(
+                bad_reports,
+                vec![&(None, hidparser::report_descriptor_parser::ReportDescriptorError::InvalidReportNoSize)]
+            );
+            assert_eq!(validate_report_ids(&descriptor), Err(EfiError::DeviceError));
+        }
     }
 
     #[test]
@@ -854,6 +978,7 @@ pub(crate) mod test {
     #[repr(C)]
     pub(crate) struct Source {
         protocol: HidIoProtocol,
+        descriptor: Vec<u8>,
         callback: core::cell::Cell<Option<HidIoReportCallback>>,
         context: core::cell::Cell<*mut c_void>,
         fail_unregister: core::cell::Cell<bool>,
@@ -882,15 +1007,11 @@ pub(crate) mod test {
                 // SAFETY: the receiver supplies a size pointer and, when large enough, a writable buffer.
                 unsafe {
                     let available = *size;
-                    *size = POINTER_DESCRIPTOR.len();
-                    if available < POINTER_DESCRIPTOR.len() {
+                    *size = source.descriptor.len();
+                    if available < source.descriptor.len() {
                         return efi::Status::BUFFER_TOO_SMALL;
                     }
-                    core::ptr::copy_nonoverlapping(
-                        POINTER_DESCRIPTOR.as_ptr(),
-                        buffer.cast(),
-                        POINTER_DESCRIPTOR.len(),
-                    );
+                    core::ptr::copy_nonoverlapping(source.descriptor.as_ptr(), buffer.cast(), source.descriptor.len());
                 }
                 efi::Status::SUCCESS
             }
@@ -953,6 +1074,7 @@ pub(crate) mod test {
                     register_report_callback: register,
                     unregister_report_callback: unregister,
                 },
+                descriptor: POINTER_DESCRIPTOR.to_vec(),
                 callback: core::cell::Cell::new(None),
                 context: core::cell::Cell::new(core::ptr::null_mut()),
                 fail_unregister: core::cell::Cell::new(false),

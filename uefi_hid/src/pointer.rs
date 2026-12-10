@@ -319,9 +319,6 @@ impl PointerProcessor {
     // Compiles borrowed collection plans into owned pointer-specific decoding metadata.
     fn process_routing(&mut self, routing: &DescriptorRouting<'_>) -> Result<(), EfiError> {
         self.report_id_present = routing.application_input_reports.keys().any(|(_, id)| id.is_some());
-        if self.report_id_present && routing.application_input_reports.keys().any(|(_, id)| id.is_none()) {
-            return Err(EfiError::DeviceError);
-        }
         for (&(collection_id, report_id), plan) in &routing.application_input_reports {
             self.register_source(plan.kind, Some(collection_id), report_id, plan.fields.iter().copied());
         }
@@ -1898,32 +1895,6 @@ mod test {
             0xc0,             // END_COLLECTION
         ];
         assert_eq!(processor_from_descriptor(DESCRIPTOR).err(), Some(efi::Status::UNSUPPORTED));
-    }
-
-    #[test]
-    fn routing_rejects_mixed_report_id_presence() {
-        #[rustfmt::skip]
-        const DESCRIPTOR: &[u8] = &[
-            0x05, 0x01,       // USAGE_PAGE (Generic Desktop)
-            0x09, 0x02,       // USAGE (Mouse)
-            0xa1, 0x01,       // COLLECTION (Application)
-            0x75, 0x08,       //   REPORT_SIZE (8)
-            0x95, 0x01,       //   REPORT_COUNT (1)
-            0x15, 0x00,       //   LOGICAL_MINIMUM (0)
-            0x26, 0xff, 0x00, //   LOGICAL_MAXIMUM (255)
-            0x09, 0x30,       //   USAGE (X)
-            0x81, 0x02,       //   INPUT (Data,Var,Abs)
-            0xc0,             // END_COLLECTION
-            0x05, 0x0d,       // USAGE_PAGE (Digitizers)
-            0x09, 0x04,       // USAGE (Touch Screen)
-            0xa1, 0x01,       // COLLECTION (Application)
-            0x85, 0x01,       //   REPORT_ID (1)
-            0x05, 0x01,       //   USAGE_PAGE (Generic Desktop)
-            0x09, 0x30,       //   USAGE (X)
-            0x81, 0x02,       //   INPUT (Data,Var,Abs)
-            0xc0,             // END_COLLECTION
-        ];
-        assert_eq!(processor_from_descriptor(DESCRIPTOR).err(), Some(efi::Status::DEVICE_ERROR));
     }
 
     #[test]

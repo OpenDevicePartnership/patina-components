@@ -148,17 +148,10 @@ impl KeyboardProcessor {
 
     // Parses a report descriptor and registers input/output field handlers.
     fn process_descriptor(&mut self, descriptor: ReportDescriptor) -> Result<(), EfiError> {
-        let multiple_reports =
-            descriptor.input_reports.len() > 1 || descriptor.output_reports.len() > 1 || descriptor.features.len() > 1;
+        self.report_id_present = descriptor.input_reports.iter().any(|report| report.report_id.is_some());
 
         for report in &descriptor.input_reports {
             let mut report_data_spec = KeyboardInputReportSpec { report_id: report.report_id, ..Default::default() };
-
-            self.report_id_present = report.report_id.is_some();
-
-            if multiple_reports && !self.report_id_present {
-                return Err(EfiError::DeviceError);
-            }
 
             report_data_spec.report_size = report.size_in_bits.div_ceil(8);
 
@@ -197,12 +190,6 @@ impl KeyboardProcessor {
 
         for report in &descriptor.output_reports {
             let mut report_builder = KeyboardOutputReportSpec { report_id: report.report_id, ..Default::default() };
-
-            self.report_id_present = report.report_id.is_some();
-
-            if multiple_reports && !self.report_id_present {
-                return Err(EfiError::DeviceError);
-            }
 
             report_builder.report_size = usize::div_ceil(report.size_in_bits, 8);
 
@@ -1616,62 +1603,6 @@ pub(crate) mod test {
     }
 
     // --- process_descriptor edge cases ---
-
-    #[test]
-    fn process_descriptor_multiple_input_reports_without_ids_returns_error() {
-        let mut processor = KeyboardProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: vec![
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: vec![ReportField::Variable(modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0))],
-                },
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: vec![ReportField::Variable(modifier_field(KEYBOARD_MODIFIER_USAGE_MIN + 1, 0))],
-                },
-            ],
-            output_reports: vec![],
-            bad_input_reports: vec![],
-            bad_output_reports: vec![],
-            features: vec![],
-            bad_features: vec![],
-            collections: vec![],
-        };
-        assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
-    }
-
-    #[test]
-    fn process_descriptor_multiple_output_reports_without_ids_returns_error() {
-        let mut processor = KeyboardProcessor::new();
-        let descriptor = ReportDescriptor {
-            input_reports: vec![hidparser::Report {
-                report_id: None,
-                size_in_bits: 8,
-                fields: vec![ReportField::Variable(modifier_field(KEYBOARD_MODIFIER_USAGE_MIN, 0))],
-            }],
-            output_reports: vec![
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: vec![ReportField::Variable(led_field(LED_USAGE_MIN, 0))],
-                },
-                hidparser::Report {
-                    report_id: None,
-                    size_in_bits: 8,
-                    fields: vec![ReportField::Variable(led_field(LED_USAGE_MIN + 1, 0))],
-                },
-            ],
-            bad_input_reports: vec![],
-            bad_output_reports: vec![],
-            features: vec![],
-            bad_features: vec![],
-            collections: vec![],
-        };
-        assert_eq!(processor.process_descriptor(descriptor), Err(EfiError::DeviceError));
-    }
 
     #[test]
     fn process_descriptor_with_array_fields_succeeds() {

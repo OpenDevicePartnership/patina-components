@@ -112,7 +112,9 @@ impl<'a> DescriptorRouting<'a> {
         plans
     }
 
-    /// Selects collection fields for existing processors while preserving all original report framing.
+    /// Selects collection fields while preserving original report IDs, sizes, and bit offsets.
+    ///
+    /// Reports with no fields from the selected kinds are omitted.
     ///
     /// Collection/report plans remain available for subsequent per-collection processing.
     pub fn descriptor_for(&self, kinds: &[CollectionKind]) -> ReportDescriptor {
@@ -134,18 +136,21 @@ impl<'a> DescriptorRouting<'a> {
     ) -> Vec<Report> {
         reports
             .iter()
-            .map(|report| {
+            .filter_map(|report| {
                 let mut fields: Vec<_> = plans
                     .iter()
                     .filter(|((_, report_id), plan)| *report_id == report.report_id && kinds.contains(&plan.kind))
                     .flat_map(|(_, plan)| plan.fields.iter().map(|field| (*field).clone()))
                     .collect();
+                if fields.is_empty() {
+                    return None;
+                }
                 fields.sort_by_key(|field| match field {
                     ReportField::Variable(field) => field.bits.start,
                     ReportField::Array(field) => field.bits.start,
                     ReportField::Padding(field) => field.bits.start,
                 });
-                Report { report_id: report.report_id, size_in_bits: report.size_in_bits, fields }
+                Some(Report { report_id: report.report_id, size_in_bits: report.size_in_bits, fields })
             })
             .collect()
     }
@@ -173,6 +178,8 @@ mod tests {
             0x05, 0x08,                   //   USAGE_PAGE (LEDs)
             0x09, 0x01,                   //   USAGE (Num Lock)
             0x91, 0x02,                   //   OUTPUT (Data,Var,Abs)
+            0x09, 0x01,                   //   USAGE (Num Lock)
+            0xb1, 0x02,                   //   FEATURE (Data,Var,Abs)
             0xc0,                         // END_COLLECTION
             0x05, 0x01,                   // USAGE_PAGE (Generic Desktop)
             0x09, 0x02,                   // USAGE (Mouse)
@@ -235,14 +242,22 @@ mod tests {
             CollectionKind::Touchpad
         );
         let selected = routing.descriptor_for(&[CollectionKind::Mouse]);
-        assert_eq!(selected.input_reports.len(), descriptor.input_reports.len());
+        assert_eq!(selected.input_reports.len(), 1);
+        assert_eq!(selected.input_reports[0].report_id, id);
         assert_eq!(selected.input_reports[0].size_in_bits, 32);
         let fields = &selected.input_reports[0].fields;
         let ReportField::Variable(x) = &fields[0] else { panic!("expected X field") };
         let ReportField::Variable(y) = &fields[1] else { panic!("expected Y field") };
         assert_eq!(x.bits, 8..16);
         assert_eq!(y.bits, 16..24);
-        assert!(selected.output_reports[0].fields.is_empty());
+        assert!(selected.output_reports.is_empty());
+        assert!(selected.features.is_empty());
+        let keyboard = routing.descriptor_for(&[CollectionKind::Keyboard]);
+        assert_eq!(keyboard.input_reports.len(), 1);
+        assert_eq!(keyboard.input_reports[0].report_id, id);
+        assert_eq!(keyboard.input_reports[0].size_in_bits, 32);
+        assert_eq!(keyboard.output_reports, descriptor.output_reports);
+        assert_eq!(keyboard.features, descriptor.features);
     }
 
     #[test]
