@@ -20,13 +20,15 @@ on:
   # Trigger this workflow manually if necessary
   workflow_dispatch:
 
-  # Triggers this workflow if a commit is pushed to main in which a file in
-  # docs/** has been updated
+  # Rebuild for book sources, component documents, or workspace membership changes.
   push:
     branches:
       - main
     paths:
       - docs/**
+      - "**/README.md"
+      - "**/CHANGELOG.md"
+      - "**/Cargo.toml"
 
 jobs:
   build:

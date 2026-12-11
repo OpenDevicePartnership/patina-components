@@ -21,6 +21,11 @@ enable = true
 
 [preprocessor]
 
+[preprocessor.components]
+command = "python docs/components.py"
+renderers = ["html"]
+before = ["links", "index", "mermaid", "admonish"]
+
 [preprocessor.mermaid]
 command = "mdbook-mermaid"
 
