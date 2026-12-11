@@ -51,7 +51,6 @@ impl FromHob for SbomHob {
 
         Ok(Self { bytes: entry.as_bytes().into() })
     }
-
 }
 
 fn alignment_padding(length: usize) -> usize {
