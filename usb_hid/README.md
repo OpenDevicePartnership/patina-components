@@ -9,7 +9,7 @@ This Patina component provides USB Human Interface Device support for UEFI by co
 [HidIo](https://docs.rs/patina/latest/patina/vendor_protocols/hid_io/struct.HidIoProtocol.html) protocol for
 each managed device.
 
-The HidIo protocol is then consumed by downstream components (e.g. `uefi_hid`) to provide keyboard, pointer, and
+The HidIo protocol is then consumed by downstream components (e.g. `patina_uefi_hid`) to provide keyboard, pointer, and
 other HID input support.
 
 ## Architecture
@@ -63,7 +63,7 @@ in the platform's `ComponentInfo` implementation.
    ```
 
 The driver binding will automatically attach to any controller that exposes the USB IO protocol with a HID interface
-class. A HidIo consumer (e.g. [`uefi_hid`](../uefi_hid)) must be present in the platform firmware for the produced
+class. A HidIo consumer (e.g. [`patina_uefi_hid`](../patina_uefi_hid)) must be present in the platform firmware for the produced
 HidIo protocol to be functional.
 
 ## Testing
@@ -79,6 +79,6 @@ cargo test -p usb_hid
 Before an initial `1.0.0` release:
 
 - No interface or design changes are currently planned. Stabilization depends on validating compatibility with
-  `uefi_hid` once its report-handling changes are complete.
+  `patina_uefi_hid` once its report-handling changes are complete.
 
 A release date has not been set.
