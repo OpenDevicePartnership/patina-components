@@ -134,28 +134,13 @@ not guaranteed.
 
 ## Host Tool
 
-Build the `sbom-acpi` host tool using the repository's build task, which enables the required `std` feature:
+From the repository root, run the host tool to inspect the running system's SBOM table:
 
 ```text
-cargo make build patina_sbom
+cargo run --bin sbom-acpi
 ```
 
-Run `sbom-acpi` without arguments to inspect the running system's table, or pass a saved table to decode it offline.
-Add `--save <output.bin>` to preserve the validated raw table without overwriting an existing file.
-The report includes the ACPI header, entry metadata, and payload bytes in hexadecimal; payloads are not decompressed.
-
-For example, after building on Windows:
-
-```text
-target\debug\sbom-acpi.exe
-target\debug\sbom-acpi.exe --save sbom.bin
-target\debug\sbom-acpi.exe sbom.bin
-```
-
-Windows live reads do not normally require elevation. Linux live reads require permission to read
-`/sys/firmware/acpi/tables/SBOM`, which may require `sudo`. Offline decoding does not require firmware access.
-The tool reports malformed tables and operating-system errors with a nonzero exit status.
-See the [host tool README](bin/README.md) for details.
+See the [host tool README](bin/README.md) for capture and offline decoding examples.
 
 ## Platform Verification
 

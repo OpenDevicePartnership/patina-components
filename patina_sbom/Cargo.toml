@@ -16,7 +16,6 @@ workspace = true
 [[bin]]
 name = "sbom-acpi"
 path = "bin/sbom.rs"
-required-features = ["std"]
 
 [dependencies]
 patina = { version = ">=24.7.0, <25.0.0", features = ["alloc", "unstable-sbom"] }
@@ -29,5 +28,4 @@ patina = { version = ">=24.7.0, <25.0.0", features = ["mockall"] }
 patina_dxe_core = { version = ">=24.7.0, <25.0.0" }
 
 [features]
-std = []
 ci_features = []

@@ -5,44 +5,16 @@ operating system, not in UEFI.
 
 See the [component README](../README.md) for firmware integration and SBOM input requirements.
 
-## Build
-
-From the repository root, use the existing build task:
-
-```text
-cargo make build patina_sbom
-```
-
-The task enables the `std` feature needed by the host tool. This gate keeps the host binary out of firmware builds;
-Cargo's `--bins` option selects binaries but does not enable their required features automatically.
-For a direct Cargo build, use `cargo build -p patina_sbom --features std --bins`.
-
-The executable is written to `target/debug` (`target\debug` on Windows). Use `cargo make -p release build patina_sbom`
-for an optimized executable in `target/release`.
-
 ## Usage
 
+From the repository root, inspect the running system's SBOM table:
+
 ```text
-sbom-acpi [table.bin] [--save output.bin]
+cargo run --bin sbom-acpi
 ```
 
-- **No input path:** Read the live ACPI SBOM table and print its decoded report.
-- **Input path:** Decode that saved table without accessing firmware.
-- **`--save output.bin`:** Also save the raw table to a new file.
-- **`--help` or `-h`:** Print usage without accessing firmware.
-
-From the repository root on Windows:
-
-```powershell
-# Inspect the running system.
-.\target\debug\sbom-acpi.exe
-
-# Inspect and save a capture in one command.
-.\target\debug\sbom-acpi.exe --save sbom.bin
-
-# Inspect a saved capture, including on a different machine.
-.\target\debug\sbom-acpi.exe sbom.bin
-```
+To save a capture, run `cargo run --bin sbom-acpi -- --save sbom.bin`.
+To decode it offline, run `cargo run --bin sbom-acpi -- sbom.bin`.
 
 ## Example Report
 
