@@ -19,14 +19,14 @@ path = "bin/sbom.rs"
 required-features = ["std"]
 
 [dependencies]
-patina = { git = "https://github.com/OpenDevicePartnership/patina", branch = "main", features = ["alloc", "unstable-sbom"] }
+patina = { version = ">=24.7.0, <25.0.0", features = ["alloc", "unstable-sbom"] }
 log = { version = "0.4", default-features = false }
 zerocopy = "0.8"
 
 [dev-dependencies]
 mockall = "0.15.0"
-patina = { git = "https://github.com/OpenDevicePartnership/patina", branch = "main", features = ["mockall"] }
-patina_dxe_core = { git = "https://github.com/OpenDevicePartnership/patina", branch = "main" }
+patina = { version = ">=24.7.0, <25.0.0", features = ["mockall"] }
+patina_dxe_core = { version = ">=24.7.0, <25.0.0" }
 
 [features]
 std = []
