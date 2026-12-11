@@ -1,5 +1,5 @@
 [package]
-name = "uefi_hid"
+name = "patina_uefi_hid"
 description = "UEFI HID (Human Interface Device) support as a Patina component."
 version = "0.2.0"
 readme = "README.md"

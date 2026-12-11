@@ -4,6 +4,9 @@
 
 ## 0.2.0
 
+- Publish as `patina_uefi_hid`, retaining version `0.2.0` under the new package name. Replace `uefi_hid` with
+  `patina_uefi_hid` in dependency declarations and Rust imports. Rename the source directory to `patina_uefi_hid`
+  and update path dependencies accordingly. The rename does not change the component API or features.
 - Route keyboard and pointer reports by HID top-level collection, including Precision Touchpads.
 - Preserve held keyboard keys across input reports and reject malformed reports without losing key state.
 - Add collection-specific mouse, touchscreen, touchpad, and fallback pointer handling, including hybrid touch

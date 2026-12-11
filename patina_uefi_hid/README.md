@@ -60,10 +60,10 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 
 ## Platform Integration
 
-To include `uefi_hid` in a Patina binary, add the crate as a dependency and register the component
+To include `patina_uefi_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add `uefi_hid` as a dependency to the binary crate's `Cargo.toml`.
+1. Add `patina_uefi_hid = "0.2.0"` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
@@ -71,7 +71,7 @@ in the platform's `ComponentInfo` implementation.
    impl ComponentInfo for MyPlatform {
        fn components(mut add: Add<Component>) {
            // ...other components...
-           add.component(uefi_hid::UefiHidComponent);
+           add.component(patina_uefi_hid::UefiHidComponent);
        }
    }
    ```
@@ -82,7 +82,7 @@ to be functional.
 
 ### Configuration
 
-`UefiHidComponent` reads an optional `uefi_hid::UefiHidConfig`. If the platform does not register
+`UefiHidComponent` reads an optional `patina_uefi_hid::UefiHidConfig`. If the platform does not register
 one, the defaults are used. `pointer_x_resolution` and `pointer_y_resolution` set the
 AbsolutePointer `AbsoluteMaxX` and `AbsoluteMaxY` values independently (default `1024` each; must be
 non-zero). The Z axis always uses `1024`.
@@ -98,10 +98,10 @@ device rejects or ignores the request. The mode is not restored when the driver 
 ```rust
 impl ComponentInfo for MyPlatform {
     fn configs(mut add: Add<Config>) {
-        add.config(uefi_hid::UefiHidConfig {
+        add.config(patina_uefi_hid::UefiHidConfig {
             pointer_x_resolution: 1920,
             pointer_y_resolution: 1080,
-            touchpad_mode: Some(uefi_hid::TouchpadMode::Ptp),
+            touchpad_mode: Some(patina_uefi_hid::TouchpadMode::Ptp),
         });
     }
 }
@@ -110,7 +110,7 @@ impl ComponentInfo for MyPlatform {
 The `ctrl-alt-del` feature is enabled by default. To disable it:
 
 ```toml
-uefi_hid = { path = "../components/uefi_hid", default-features = false }
+patina_uefi_hid = { path = "../components/patina_uefi_hid", default-features = false }
 ```
 
 The `WaitForKey` (SimpleTextIn), `WaitForKeyEx` (SimpleTextInEx), and `WaitForInput` (AbsolutePointer)
@@ -122,8 +122,15 @@ Consumers can use `WaitForEvent()` before calling `ReadKeyStroke`/`GetState`.
 Unit tests use `mockall` and `patina`'s mock UEFI services:
 
 ```sh
-cargo test -p uefi_hid
+cargo test -p patina_uefi_hid
 ```
+
+## Migrating from `uefi_hid`
+
+The crate is now published as `patina_uefi_hid` to follow Patina's crate naming convention. Version `0.2.0`
+is retained under the new package name. Replace `uefi_hid` with `patina_uefi_hid` in dependency declarations
+and Rust imports. The source directory is also renamed to `patina_uefi_hid`; update path dependencies
+accordingly. The component API and features are unchanged by the rename.
 
 ## Stabilization Plan
 
