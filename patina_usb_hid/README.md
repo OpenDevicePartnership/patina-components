@@ -46,10 +46,10 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 
 ## Platform Integration
 
-To include `usb_hid` in a Patina binary, add the crate as a dependency and register the component
+To include `patina_usb_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add `usb_hid` as a dependency to the binary crate's `Cargo.toml`.
+1. Add `patina_usb_hid = "0.1.0"` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
@@ -57,7 +57,7 @@ in the platform's `ComponentInfo` implementation.
    impl ComponentInfo for MyPlatform {
        fn components(mut add: Add<Component>) {
            // ...other components...
-           add.component(usb_hid::UsbHidComponent);
+           add.component(patina_usb_hid::UsbHidComponent);
        }
    }
    ```
@@ -71,8 +71,15 @@ HidIo protocol to be functional.
 Unit tests use `mockall` and `patina`'s mock UEFI services:
 
 ```sh
-cargo test -p usb_hid
+cargo test -p patina_usb_hid
 ```
+
+## Migrating from `usb_hid`
+
+The crate is now published as `patina_usb_hid` to follow Patina's crate naming convention. Version `0.1.0`
+is retained under the new package name. Replace `usb_hid` with `patina_usb_hid` in dependency declarations
+and Rust imports. The source directory is also renamed to `patina_usb_hid`; update path dependencies
+accordingly. The component API and features are unchanged by the rename.
 
 ## Stabilization Plan
 
