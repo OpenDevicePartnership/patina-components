@@ -10,14 +10,14 @@ See the [component README](../README.md) for firmware integration and SBOM input
 From the repository root, use the existing build task:
 
 ```text
-cargo make build patina-sbom
+cargo make build patina_sbom
 ```
 
 The task enables the `std` feature needed by the host tool. This gate keeps the host binary out of firmware builds;
 Cargo's `--bins` option selects binaries but does not enable their required features automatically.
-For a direct Cargo build, use `cargo build -p patina-sbom --features std --bins`.
+For a direct Cargo build, use `cargo build -p patina_sbom --features std --bins`.
 
-The executable is written to `target/debug` (`target\debug` on Windows). Use `cargo make -p release build patina-sbom`
+The executable is written to `target/debug` (`target\debug` on Windows). Use `cargo make -p release build patina_sbom`
 for an optimized executable in `target/release`.
 
 ## Usage

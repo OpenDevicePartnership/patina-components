@@ -36,7 +36,7 @@ Add the component to the platform crate's dependencies:
 
 ```toml
 [dependencies]
-patina-sbom = "0.1"
+patina_sbom = "0.1"
 ```
 
 #### Configuration
@@ -137,7 +137,7 @@ not guaranteed.
 Build the `sbom-acpi` host tool using the repository's build task, which enables the required `std` feature:
 
 ```text
-cargo make build patina-sbom
+cargo make build patina_sbom
 ```
 
 Run `sbom-acpi` without arguments to inspect the running system's table, or pass a saved table to decode it offline.

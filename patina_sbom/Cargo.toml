@@ -1,5 +1,5 @@
 [package]
-name = "patina-sbom"
+name = "patina_sbom"
 version = "0.1.0"
 rust-version = "1.95"
 repository.workspace = true

@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn test_live_capture_and_save() {
-        let path = env::temp_dir().join(format!("patina-sbom-live-{}.bin", std::process::id()));
+        let path = env::temp_dir().join(format!("patina_sbom-live-{}.bin", std::process::id()));
         let bytes = table(&[]);
         let mut output = Vec::new();
         run([OsString::from("--save"), path.clone().into_os_string()], || Ok(bytes.clone()), &mut output).unwrap();
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn test_saved_capture_does_not_access_live_system() {
-        let path = env::temp_dir().join(format!("patina-sbom-offline-{}.bin", std::process::id()));
+        let path = env::temp_dir().join(format!("patina_sbom-offline-{}.bin", std::process::id()));
         save_table(&path, &table(&[])).unwrap();
         let mut output = Vec::new();
         run([path.clone().into_os_string()], || panic!("offline decoding must not access firmware"), &mut output)
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn test_live_access_failure_has_no_output_or_save() {
-        let path = env::temp_dir().join(format!("patina-sbom-denied-{}.bin", std::process::id()));
+        let path = env::temp_dir().join(format!("patina_sbom-denied-{}.bin", std::process::id()));
         let mut output = Vec::new();
         let error = run(
             [OsString::from("--save"), path.clone().into_os_string()],
@@ -460,14 +460,14 @@ mod tests {
 
     #[test]
     fn test_invalid_table_does_not_create_file() {
-        let path = env::temp_dir().join(format!("patina-sbom-invalid-{}.bin", std::process::id()));
+        let path = env::temp_dir().join(format!("patina_sbom-invalid-{}.bin", std::process::id()));
         assert!(save_table(&path, b"invalid").is_err());
         assert!(!path.exists());
     }
 
     #[test]
     fn test_save_preserves_exact_bytes_and_existing_file() {
-        let path = env::temp_dir().join(format!("patina-sbom-valid-{}.bin", std::process::id()));
+        let path = env::temp_dir().join(format!("patina_sbom-valid-{}.bin", std::process::id()));
         let bytes = table(&[]);
         save_table(&path, &bytes).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);

@@ -28,7 +28,7 @@ Based on this evaluation, other components might move to this repository in the 
 
 ## Components
 
-- [patina-sbom](patina-sbom/README.md): Collects firmware SBOM entries and publishes a combined ACPI SBOM table.
+- [patina_sbom](patina_sbom/README.md): Collects firmware SBOM entries and publishes a combined ACPI SBOM table.
 
 ## Quick Start
 
