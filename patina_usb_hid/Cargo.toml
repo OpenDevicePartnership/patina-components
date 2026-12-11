@@ -1,5 +1,5 @@
 [package]
-name = "usb_hid"
+name = "patina_usb_hid"
 description = "USB HID driver that produces the HidIo protocol as a Patina component."
 version = "0.1.0"
 readme = "README.md"

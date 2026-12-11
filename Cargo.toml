@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["patina_uefi_hid", "usb_hid"]
+members = ["patina_uefi_hid", "patina_usb_hid"]
 
 [workspace.package]
 license = "Apache-2.0"
