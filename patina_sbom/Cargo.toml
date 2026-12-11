@@ -1,0 +1,31 @@
+[package]
+name = "patina_sbom"
+version = "0.1.0"
+rust-version = "1.95"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme = "README.md"
+description = "SBOM ACPI table publication before ExitBootServices."
+keywords = ["uefi", "firmware", "sbom"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sbom-acpi"
+path = "bin/sbom.rs"
+
+[dependencies]
+patina = { version = ">=24.7.0, <25.0.0", features = ["alloc", "unstable-sbom"] }
+log = { version = "0.4", default-features = false }
+zerocopy = "0.8"
+
+[dev-dependencies]
+mockall = "0.15.0"
+patina = { version = ">=24.7.0, <25.0.0", features = ["mockall"] }
+patina_dxe_core = { version = ">=24.7.0, <25.0.0" }
+
+[features]
+ci_features = []
