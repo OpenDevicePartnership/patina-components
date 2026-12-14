@@ -53,6 +53,8 @@ words:
   - "pwrite"
   - "rlibs"
   - "smram"
+  - "syscall"
+  - "syscalls"
   - "sysreg"
   - "unshifted"
   - "unregisters"
