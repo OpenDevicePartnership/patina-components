@@ -158,6 +158,7 @@ fn table_length(entries_length: usize) -> Result<u32, EfiError> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
     use alloc::{boxed::Box, vec};

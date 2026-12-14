@@ -3,6 +3,8 @@
 //! Copyright (c) Microsoft Corporation.
 //! SPDX-License-Identifier: Apache-2.0
 
+#![cfg_attr(coverage, feature(coverage_attribute))]
+
 use patina::{
     uefi::acpi_table::{
         ACPI_DESCRIPTION_HEADER_LENGTH,
@@ -245,6 +247,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
 

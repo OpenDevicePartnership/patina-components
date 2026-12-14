@@ -68,6 +68,7 @@ fn hob_parse_error(error: AcpiParseError) -> HobParseError {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage, coverage(off))]
 mod tests {
     use super::*;
     use alloc::vec::Vec;

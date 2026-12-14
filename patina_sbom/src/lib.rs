@@ -5,6 +5,7 @@
 )]
 #![no_std]
 #![deny(missing_docs)]
+#![cfg_attr(coverage, feature(coverage_attribute))]
 
 extern crate alloc;
 
