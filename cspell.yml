@@ -28,6 +28,8 @@ minWordLength: 5
 caseSensitive: false
 allowCompoundWords: true
 words:
+  - "CoSWID"
+  - "CycloneDX"
   - "Depex"
   - "Deque"
   - "descs"
@@ -42,6 +44,7 @@ words:
   - "NOERROR"
   - "numlock"
   - "numpad"
+  - "OEMID"
   - "Pread"
   - "Pwrite"
   - "rlibs"
@@ -50,3 +53,4 @@ words:
   - "Unregisters"
   - "unsignaled"
   - "withf"
+  - "writelncrlf"
