@@ -2,6 +2,7 @@
 /patina_mm_cpu/ @vineelko
 /patina_mm/ @makubacki
 /patina_pcd/ @makubacki
+/patina_samples/ @javagedes @makubacki
 /patina_sbom/ @Javagedes
 /patina_smbios/ @kat-perez
 /patina_uefi_hid/ @joschock
