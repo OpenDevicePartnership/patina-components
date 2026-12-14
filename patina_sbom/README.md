@@ -8,9 +8,8 @@ See the [changelog](CHANGELOG.md) for release notes.
 
 ## Stabilization Plan
 
-The initial `1.0.0` release depends on completing the code-first process to incorporate the SBOM table and entry
-definitions into the ACPI specification. Until those definitions are standardized, the implementation and wire
-formats may change to reflect specification feedback.
+The initial `1.0.0` release depends on adding the SBOM table and its entries to the ACPI specification through the
+code-first process. The struct definitions and the component implementation may change during that review.
 
 ## Capabilities
 
