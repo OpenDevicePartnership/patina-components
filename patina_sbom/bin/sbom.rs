@@ -3,7 +3,7 @@
 //! Copyright (c) Microsoft Corporation.
 //! SPDX-License-Identifier: Apache-2.0
 
-#![cfg_attr(coverage, feature(coverage_attribute))]
+#![cfg_attr(all(coverage, test), feature(coverage_attribute))]
 
 use patina::{
     uefi::acpi_table::{
@@ -46,9 +46,14 @@ fn table_access_error(error: io::Error) -> io::Error {
 
 #[cfg(target_os = "linux")]
 fn system_table() -> Result<Vec<u8>, Box<dyn Error>> {
+    read_linux_table(Path::new("/sys/firmware/acpi/tables/SBOM"))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn read_linux_table(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     use std::{fs::File, io::Read};
 
-    let mut file = File::open("/sys/firmware/acpi/tables/SBOM").map_err(table_access_error)?;
+    let mut file = File::open(path).map_err(table_access_error)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(table_access_error)?;
     Ok(bytes)
@@ -65,17 +70,23 @@ fn system_table() -> Result<Vec<u8>, Box<dyn Error>> {
 
     let provider = u32::from_be_bytes(*b"ACPI");
     let table = u32::from_le_bytes(*b"SBOM");
-    // SAFETY: A null buffer and zero size query the required allocation length.
-    let size = unsafe { GetSystemFirmwareTable(provider, table, ptr::null_mut(), 0) };
-    if size == 0 {
-        return Err(table_access_error(io::Error::last_os_error()).into());
-    }
+    read_windows_table(|buffer| {
+        let (pointer, length) = match buffer {
+            None => (ptr::null_mut(), 0),
+            Some(bytes) => (bytes.as_mut_ptr().cast(), bytes.len() as u32),
+        };
+        // SAFETY: The size query uses null and zero; the read uses a writable slice
+        // of exactly the u32 size returned by that query.
+        let result = unsafe { GetSystemFirmwareTable(provider, table, pointer, length) };
+        if result == 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+    })
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn read_windows_table(mut query: impl FnMut(Option<&mut [u8]>) -> io::Result<u32>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let size = query(None).map_err(table_access_error)?;
     let mut bytes = vec![0u8; size as usize];
-    // SAFETY: bytes is writable for exactly size bytes and remains alive during the call.
-    let written = unsafe { GetSystemFirmwareTable(provider, table, bytes.as_mut_ptr().cast(), size) };
-    if written == 0 {
-        return Err(table_access_error(io::Error::last_os_error()).into());
-    }
+    let written = query(Some(&mut bytes)).map_err(table_access_error)?;
     if written != size {
         return Err(format!("firmware table length changed from {size} to {written}; retry capture").into());
     }
@@ -281,6 +292,60 @@ mod tests {
     }
 
     #[test]
+    fn test_linux_table_file_present_and_missing() {
+        let path = env::temp_dir().join(format!("patina_sbom-linux-table-{}.bin", std::process::id()));
+        let bytes = table(&[]);
+        let mut file = fs::File::create_new(&path).unwrap();
+        file.write_all(&bytes).unwrap();
+        drop(file);
+        let captured = read_linux_table(&path);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(captured.unwrap(), bytes);
+
+        let error = read_linux_table(&path).unwrap_err();
+        assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("ACPI SBOM table not found"));
+    }
+
+    #[test]
+    fn test_windows_table_reads_exact_queried_size() {
+        let bytes = table(&[1, 7, 0, 1, 0, 0, 0, 0xaa]);
+        let captured = read_windows_table(|buffer| {
+            if let Some(buffer) = buffer {
+                buffer.copy_from_slice(&bytes);
+            }
+            Ok(bytes.len() as u32)
+        })
+        .unwrap();
+        assert_eq!(captured, bytes);
+    }
+
+    #[test]
+    fn test_windows_table_rejects_size_changes_during_capture() {
+        for written in [3, 5] {
+            let error = read_windows_table(|buffer| Ok(if buffer.is_none() { 4 } else { written })).unwrap_err();
+            assert!(error.to_string().contains(&format!("length changed from 4 to {written}")));
+        }
+    }
+
+    #[test]
+    fn test_windows_table_propagates_query_and_read_errors() {
+        let error = read_windows_table(|buffer| {
+            assert!(buffer.is_none(), "must not read after a failed size query");
+            Err(io::ErrorKind::NotFound.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::NotFound);
+
+        let error = read_windows_table(|buffer| match buffer {
+            None => Ok(4),
+            Some(_) => Err(io::ErrorKind::PermissionDenied.into()),
+        })
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn test_sbom_decode_headers_entries_and_payload() {
         let entry = [4, 10, 0, 3, 0, 0, 0, 0, 0, 2, b'a', b'b', b'c'];
         let mut output = Vec::new();
@@ -380,6 +445,19 @@ mod tests {
         assert!(output.is_empty());
     }
 
+    #[test]
+    fn test_decode_reports_write_failure_mid_entry() {
+        let bytes = table(&[1, 7, 0, 0, 0, 0, 0]);
+        let mut report = Vec::new();
+        decode(&bytes, &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        for field in ["  revision=", "  format="] {
+            let mut short_buffer = vec![0; report.find(field).unwrap() + field.len()];
+            let error = decode(&bytes, &mut short_buffer.as_mut_slice()).unwrap_err();
+            assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::WriteZero);
+        }
+    }
+
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
     }
@@ -464,14 +542,18 @@ mod tests {
     #[test]
     fn test_invalid_table_does_not_create_file() {
         let path = env::temp_dir().join(format!("patina_sbom-invalid-{}.bin", std::process::id()));
-        assert!(save_table(&path, b"invalid").is_err());
-        assert!(!path.exists());
+        let mut trailing = table(&[]);
+        trailing.push(0);
+        for bytes in [b"invalid".to_vec(), table(&[4]), trailing] {
+            assert!(save_table(&path, &bytes).is_err());
+            assert!(!path.exists());
+        }
     }
 
     #[test]
     fn test_save_preserves_exact_bytes_and_existing_file() {
         let path = env::temp_dir().join(format!("patina_sbom-valid-{}.bin", std::process::id()));
-        let bytes = table(&[]);
+        let bytes = table(&[1, 7, 0, 1, 0, 0, 0, 0xaa]);
         save_table(&path, &bytes).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(save_table(&path, &bytes).is_err());
