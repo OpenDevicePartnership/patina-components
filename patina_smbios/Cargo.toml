@@ -1,0 +1,33 @@
+[package]
+name = "patina_smbios"
+version = "0.0.0"
+rust-version = "1.95"
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "System Management BIOS (SMBIOS) support for Patina UEFI components."
+keywords = ["uefi", "firmware", "smbios"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[lints]
+workspace = true
+
+[dependencies]
+bitfield-struct = "0.13"
+log = { version = "0.4", default-features = false }
+mockall = { version = "0.15.0", optional = true }
+patina = { version = "24.7.2", features = ["alloc"] }
+patina_macro = "24.7.2"
+zerocopy = { version = "0.8", features = ["derive"] }
+
+[dev-dependencies]
+mockall = "0.15.0"
+patina = { version = "24.7.2", features = ["mockall"] }
+patina_dxe_core = "24.7.2"
+
+[features]
+mockall = ["dep:mockall", "std"]
+std = []
+# All non-std features to test in CI
+ci_features = []
