@@ -5,6 +5,7 @@ members = [
     "patina_mm_cpu",
     "patina_pcd",
     "patina_sbom",
+    "patina_smbios",
     "patina_uefi_hid",
     "patina_usb_hid",
 ]

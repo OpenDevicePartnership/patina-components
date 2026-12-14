@@ -3,5 +3,6 @@
 /patina_mm/ @makubacki
 /patina_pcd/ @makubacki
 /patina_sbom/ @Javagedes
+/patina_smbios/ @kat-perez
 /patina_uefi_hid/ @joschock
 /patina_usb_hid/ @joschock
