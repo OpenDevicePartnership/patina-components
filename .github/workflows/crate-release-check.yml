@@ -148,7 +148,7 @@ jobs:
                       raise ValueError(f"{manifest} must declare its version explicitly, not inherit it.")
                   version = pkg["version"]
                   major, minor, patch = version_parts(version)
-                  if old:
+                  if old and old["version"] != "0.0.0":
                       old_major, old_minor, old_patch = version_parts(old["version"])
                       allowed = {
                           (old_major, old_minor, old_patch + 1),

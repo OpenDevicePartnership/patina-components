@@ -66,7 +66,8 @@ current for ordinary code changes is a contributor and reviewer responsibility, 
 3. Merge the PR into `main`. **Publish Component Release** revalidates the changes, publishes the crate at the exact
    merged commit, and creates a `<crate-name>-v<version>` tag.
 
-Existing crates must advance by exactly one patch, minor, or major increment relative to the manifest on `main`.
+Crates past the `0.0.0` placeholder must advance by exactly one patch, minor, or major increment relative to the
+manifest on `main`.
 Minor bumps reset the patch to zero; major bumps reset both the minor and patch to zero. For example, from `13.0.1`:
 
 * `13.0.2`, `13.1.0`, and `14.0.0` are valid.
@@ -75,9 +76,13 @@ Minor bumps reset the patch to zero; major bumps reset both the minor and patch 
 Only stable `major.minor.patch` versions are supported. Version validation uses the manifests, not the latest version
 in crates.io.
 
-For a new crate, use `0.0.0` to merge it without publishing. Adding a publishable crate at any other stable version
-publishes it immediately when the PR merges, provided its changelog contains the matching release notes. Alternatively,
-introduce it at `0.0.0` and bump it later, for example to `0.1.0`, to make its first publication.
+A `0.0.0` version can be used to add a crate without publishing it. Adding a publishable crate at any other stable
+version publishes it when the PR merges, provided the changelog contains the matching release notes.
+
+The first release from `0.0.0` may use any nonzero stable version. Use `0.1.0`, for example, for a crate that has never
+been published. For a crate previously published from another repository, choose a version newer than the latest version
+on crates.io and account for any breaking changes since that release. There is still a limit of one-release-per-PR and
+the changelog check still applies. After the first release, normal one-step version increments can be used.
 
 The publishing workflow runs on pushes to `main`, comparing the exact before-and-after commits. This supports merge,
 squash, and rebase merges. Require pull requests and the **Crate Release** check in branch protection so version updates
