@@ -27,20 +27,24 @@ impl RdRand {
     const CPU_ID_SUPPORT: u32 = bit!(30);
 
     /// Creates a new instance of [`RdRand`] if the CPU supports the `RDRAND` instruction.
-    /// Returns `None` otherwise.
-    pub fn new() -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RandomError::UnsupportedAlgorithm`] if the CPU does not support `RDRAND`, or
+    /// [`RandomError::NotReady`] if its self-test fails.
+    pub fn new() -> Result<Self, RandomError> {
         if !Self::is_supported() {
-            return None;
+            return Err(RandomError::UnsupportedAlgorithm);
         }
 
         let rdrand = Self { _private: () };
         if !rdrand.test_rdrand() {
             log::error!("RDRAND test failed");
             debug_assert!(false, "RDRAND test failed");
-            return None;
+            return Err(RandomError::NotReady);
         }
 
-        Some(rdrand)
+        Ok(rdrand)
     }
 
     /// Checks if the CPU supports the RDRAND instruction.

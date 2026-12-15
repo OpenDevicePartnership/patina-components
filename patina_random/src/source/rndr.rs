@@ -28,8 +28,12 @@ impl Rndr {
     const RNDR_IMPLEMENTED: u64 = 1;
 
     /// Creates a new instance if the CPU implements `FEAT_RNG`.
-    pub fn new() -> Option<Self> {
-        Self::is_supported().then_some(Self { _private: () })
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RandomError::UnsupportedAlgorithm`] if the CPU does not implement `FEAT_RNG`.
+    pub fn new() -> Result<Self, RandomError> {
+        Self::is_supported().then_some(Self { _private: () }).ok_or(RandomError::UnsupportedAlgorithm)
     }
 
     fn is_supported() -> bool {

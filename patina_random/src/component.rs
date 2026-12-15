@@ -85,12 +85,12 @@ impl RngProducer {
         let mut producer = Self::new_empty();
 
         #[cfg(target_arch = "x86_64")]
-        if let Some(rdrand) = source::rdrand::RdRand::new() {
+        if let Ok(rdrand) = source::rdrand::RdRand::new() {
             producer.add_source(RngSourceAdapter::new(rdrand));
         }
 
         #[cfg(target_arch = "aarch64")]
-        if let Some(rndr) = source::rndr::Rndr::new() {
+        if let Ok(rndr) = source::rndr::Rndr::new() {
             producer.add_source(RngSourceAdapter::new(rndr));
         }
 
