@@ -7,6 +7,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+// This is all integration tests, no coverage expected.
 #![cfg_attr(coverage, coverage(off))]
 
 use alloc::{vec, vec::Vec};

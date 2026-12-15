@@ -7,6 +7,9 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
+// No meaningful coverage of the architecture-specific RDRAND instruction.
+#![cfg_attr(coverage, coverage(off))]
+
 use core::arch::{asm, x86_64::__cpuid};
 
 use patina::{
