@@ -1,8 +1,21 @@
 # Patina Components
 
-This repository currently serves as an evaluation area for breaking out Patina components to their own repo. Meaning,
-initially, only new components will be added to this repo with no change to existing components in the `patina`
-repository.
+This repository hosts independently developed and released [Patina](https://github.com/OpenDevicePartnership/patina)
+components. Each component declares its own dependencies and releases independently of other components.
+
+## Components
+
+- [patina_adv_logger](patina_adv_logger/README.md): Advanced logging integration for Patina components.
+- [patina_mm](patina_mm/README.md): Management Mode communication and software MMI services.
+- [patina_mm_cpu](patina_mm_cpu/README.md): MM CPU protocol for save-state reads in the MM User Core.
+- [patina_pcd](patina_pcd/README.md): Dynamic PCD access through the platform's PCD protocol.
+- [patina_performance](patina_performance/README.md): Performance monitoring and optimization tools for Patina
+  components.
+- [patina_samples](patina_samples/README.md): Reference components for Patina and UEFI services.
+- [patina_sbom](patina_sbom/README.md): ACPI SBOM table publication for UEFI firmware.
+- [patina_smbios](patina_smbios/README.md): SMBIOS table management and protocol support.
+- [patina_uefi_hid](patina_uefi_hid/README.md): UEFI input protocols for HID devices.
+- [patina_usb_hid](patina_usb_hid/README.md): USB HID driver that produces the HidIo protocol.
 
 ## Rationale
 
@@ -16,8 +29,6 @@ the Patina project itself so shared challenges with downstream code are readily 
 Because Patina components are maintained as separate crates, the crate boundary makes repo placement less important
 from a code sharing perspective, but independent versioning to Patina SDK changes, the ability to individually version
 components, etc. better reflect how components will be maintained outside the patina repo.
-
-Based on this evaluation, other components might move to this repository in the future.
 
 ## Resources
 
