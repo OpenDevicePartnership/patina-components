@@ -17,8 +17,8 @@ use core::mem;
 
 use num_enum::TryFromPrimitive;
 
-use r_efi::{
-    efi,
+use patina::standard::efi::{
+    self,
     hii::{self, PACKAGE_END},
     protocols::hii_database::*,
 };
@@ -76,9 +76,9 @@ pub struct HiiKeyDescriptor {
     pub shifted_alt_gr_unicode: u16,
     /// Modifier keys are defined to allow for special functionality that is not necessarily accomplished by a printable
     /// character. Many of these modifier keys are flags to toggle certain state bits on and off inside of a keyboard
-    /// driver. See [`r_efi::protocols::hii_database`] for modifier definitions.
+    /// driver. See [`patina::standard::efi::protocols::hii_database`] for modifier definitions.
     pub modifier: u16,
-    /// Indicates what modifiers affect this key. See [`r_efi::protocols::hii_database`] for "affected by" definitions.
+    /// Indicates what modifiers affect this key. See [`patina::standard::efi::protocols::hii_database`] for "affected by" definitions.
     pub affected_attribute: u16,
 }
 
@@ -599,7 +599,7 @@ pub fn get_default_keyboard_pkg_list() -> HiiKeyboardPkgList {
 
 /// Returns a default keyboard layout package list as a byte vector.
 ///
-/// This is suitable for use with [`r_efi::protocols::hii_database::ProtocolNewPackageList`].
+/// This is suitable for use with [`patina::standard::efi::protocols::hii_database::ProtocolNewPackageList`].
 ///
 /// # Panics
 /// Panics if the built-in default keyboard layout fails to serialize. This should never occur

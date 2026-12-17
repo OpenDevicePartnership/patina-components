@@ -11,7 +11,7 @@
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
-use r_efi::{efi, protocols};
+use patina::standard::efi::{self, protocols};
 
 use hidparser::report_data_types::Usage;
 
@@ -259,7 +259,7 @@ mod test {
     };
 
     use alloc::boxed::Box;
-    use r_efi::{efi, protocols};
+    use patina::standard::efi::{self, protocols};
 
     use hidparser::report_data_types::Usage;
     use patina::{

@@ -12,7 +12,7 @@
 use alloc::boxed::Box;
 use core::ptr::NonNull;
 
-use r_efi::{efi, protocols};
+use patina::standard::efi::{self, protocols};
 
 use patina::component::service::uefi_services::{
     event::{Event, EventServicesExt, Tpl},
@@ -222,7 +222,7 @@ pub(crate) mod test {
     use core::{cell::Cell, ptr};
 
     use alloc::boxed::Box;
-    use r_efi::{efi, protocols};
+    use patina::standard::efi::{self, protocols};
 
     use core::sync::atomic::{AtomicUsize, Ordering};
 

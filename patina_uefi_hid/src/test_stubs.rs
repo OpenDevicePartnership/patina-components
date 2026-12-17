@@ -11,7 +11,7 @@
 use alloc::boxed::Box;
 use core::ffi::c_void;
 
-use r_efi::efi;
+use patina::standard::efi;
 
 use patina::vendor_protocols::hid_io::{HidIoProtocol, HidIoReportCallback, HidReportType};
 

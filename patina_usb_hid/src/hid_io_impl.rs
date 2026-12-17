@@ -11,7 +11,7 @@
 //!
 use core::ffi::c_void;
 
-use r_efi::efi;
+use patina::standard::efi;
 
 use patina::{
     error::EfiError,
@@ -280,7 +280,7 @@ mod test {
     use alloc::{boxed::Box, vec, vec::Vec};
     use core::cell::Cell;
 
-    use r_efi::efi::protocols::usb_io;
+    use patina::standard::efi::protocols::usb_io;
 
     use crate::test_stubs::TestDevice;
 

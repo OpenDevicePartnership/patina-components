@@ -12,7 +12,7 @@
 use alloc::boxed::Box;
 use core::{ffi::c_void, ptr::NonNull};
 
-use r_efi::{efi, protocols};
+use patina::standard::efi::{self, protocols};
 
 use patina::component::service::uefi_services::{
     controller_driver::ControllerStateRef,
@@ -342,7 +342,7 @@ pub(crate) mod test {
     use core::{cell::Cell, ptr};
 
     use alloc::boxed::Box;
-    use r_efi::{efi, protocols};
+    use patina::standard::efi::{self, protocols};
 
     use core::sync::atomic::{AtomicUsize, Ordering};
 

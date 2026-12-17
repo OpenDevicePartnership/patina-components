@@ -19,7 +19,7 @@ use hidparser::report_data_types::Usage;
 
 use crate::keyboard::layout::{EfiKey, HiiKey, HiiKeyboardLayout, HiiNsKeyDescriptor};
 
-use r_efi::protocols::{self, hii_database::*, simple_text_input::InputKey, simple_text_input_ex::*};
+use patina::standard::efi::protocols::{self, hii_database::*, simple_text_input::InputKey, simple_text_input_ex::*};
 
 // The set of HID usages that represent modifier keys this driver is interested in.
 #[rustfmt::skip]
@@ -543,7 +543,7 @@ fn usage_to_efi_key(usage: Usage) -> Option<EfiKey> {
     }
 }
 
-//These should be defined in r_efi::protocols::simple_text_input
+//These should be defined in patina::standard::efi::protocols::simple_text_input
 
 /// UEFI scan code: no key pressed.
 pub const SCAN_NULL: u16 = 0x0000;
@@ -640,7 +640,7 @@ fn modifier_to_led_usage(modifier: u16) -> Option<Usage> {
 mod test {
 
     use hidparser::report_data_types::Usage;
-    use r_efi::protocols::{
+    use patina::standard::efi::protocols::{
         self,
         hii_database::{
             AFFECTED_BY_CAPS_LOCK, AFFECTED_BY_STANDARD_SHIFT, NS_KEY_DEPENDENCY_MODIFIER, NS_KEY_MODIFIER,
@@ -1230,7 +1230,7 @@ mod test {
 
     #[test]
     fn modifier_to_scan_covers_all_function_keys() {
-        use r_efi::protocols::hii_database::*;
+        use patina::standard::efi::protocols::hii_database::*;
         let cases = [
             (INSERT_MODIFIER, super::SCAN_INSERT),
             (DELETE_MODIFIER, super::SCAN_DELETE),
@@ -1276,7 +1276,7 @@ mod test {
 
     #[test]
     fn alt_gr_without_shift_produces_alt_gr_unicode() {
-        use r_efi::protocols::hii_database::ALT_GR_MODIFIER;
+        use patina::standard::efi::protocols::hii_database::ALT_GR_MODIFIER;
         let mut kq = KeyQueue::default();
         // Layout with both the alt_gr modifier key and a key that has alt_gr mapping
         let layout = crate::keyboard::layout::HiiKeyboardLayout {
@@ -1298,7 +1298,7 @@ mod test {
 
     #[test]
     fn shift_plus_alt_gr_produces_shifted_alt_gr_unicode() {
-        use r_efi::protocols::hii_database::ALT_GR_MODIFIER;
+        use patina::standard::efi::protocols::hii_database::ALT_GR_MODIFIER;
         let mut kq = KeyQueue::default();
         let layout = crate::keyboard::layout::HiiKeyboardLayout {
             keys: alloc::vec![
@@ -1309,7 +1309,7 @@ mod test {
                     '\0',
                     '\0',
                     '\0',
-                    r_efi::protocols::hii_database::LEFT_SHIFT_MODIFIER,
+                    patina::standard::efi::protocols::hii_database::LEFT_SHIFT_MODIFIER,
                     0
                 )),
                 HiiKey::Key(key_descriptor!(EfiKey::C1, 'a', 'A', 'ä', 'Ä', 0, AFFECTED_BY_STANDARD_SHIFT)),

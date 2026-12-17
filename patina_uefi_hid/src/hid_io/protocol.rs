@@ -16,7 +16,7 @@ use alloc::vec;
 use core::ffi::c_void;
 
 use patina::error::EfiError;
-use r_efi::efi;
+use patina::standard::efi;
 
 use super::HidIo;
 use hidparser::ReportDescriptor;
