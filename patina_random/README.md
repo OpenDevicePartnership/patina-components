@@ -1,6 +1,11 @@
 # Patina Random
 
-`patina_random` provides the Patina random-number service and a UEFI RNG protocol adapter.
+`patina_random` provides implementations for random number generation services and protocols through it's provided
+Patina components.
+
+See the [changelog](CHANGELOG.md) for release notes.
+
+## Overview
 
 - [`RngProducer`](https://docs.rs/patina_random/latest/patina_random/struct.RngProducer.html)
   configures RNG sources and provides the service. See its documentation for configuration options and examples.
