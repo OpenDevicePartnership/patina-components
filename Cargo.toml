@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "patina_adv_logger",
     "patina_mm",
     "patina_mm_cpu",
     "patina_pcd",

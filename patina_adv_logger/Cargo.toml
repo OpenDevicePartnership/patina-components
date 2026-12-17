@@ -1,0 +1,42 @@
+[package]
+name = "patina_adv_logger"
+version = "0.0.0"
+rust-version = "1.95"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme = "README.md"
+description = "Advanced logger component."
+keywords = ["uefi", "firmware", "logging"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "advlog_parser"
+path = "bin/bin.rs"
+required-features = ["std"]
+
+[dependencies]
+clap = { version = "4.6.1", features = ["derive"], optional = true }
+log = { version = "0.4", default-features = false }
+patina = { version = "24.7.2", features = ["alloc"] }
+patina_test = "24.7.2"
+spin = "0.12"
+zerocopy = "0.8"
+zerocopy-derive = "0.8"
+
+[dev-dependencies]
+patina = { version = "24.7.2", features = ["mockall"] }
+patina_dxe_core = "24.7.2"
+serial_test = "4"
+
+[features]
+alloc = []
+reader = []
+component = ["alloc", "reader"]
+std = ["clap", "alloc", "reader"]
+default = ["component"]
+# All non-std features to test in CI
+ci_features = ["alloc", "reader", "component"]
