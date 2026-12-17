@@ -10,7 +10,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 
-use r_efi::efi::protocols::usb_io;
+use patina::standard::efi::protocols::usb_io;
 
 /// USB interface class for HID devices.
 pub const CLASS_HID: u8 = 3;

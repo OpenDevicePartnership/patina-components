@@ -25,7 +25,7 @@ use patina::component::service::{
         tpl::{MockTplServices, PreviousTpl, Tpl, TplServices},
     },
 };
-use r_efi::{efi, efi::protocols::usb_io};
+use patina::standard::efi::{self, protocols::usb_io};
 
 const CONFIG: [u8; 34] = [
     9, 2, 34, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 3, 0, 0, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 2, 0, 7, 5, 0x81, 3, 8, 0,

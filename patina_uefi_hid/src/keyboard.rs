@@ -26,7 +26,7 @@ use core::{
     time::Duration,
 };
 
-use r_efi::{efi, protocols};
+use patina::standard::efi::{self, protocols};
 
 use hidparser::{
     ArrayField, FieldAccessError, ReportDescriptor, ReportField, VariableField,
@@ -54,7 +54,7 @@ use crate::{
 };
 
 #[cfg(feature = "ctrl-alt-del")]
-use r_efi::protocols::simple_text_input_ex::{
+use patina::standard::efi::protocols::simple_text_input_ex::{
     LEFT_ALT_PRESSED, LEFT_CONTROL_PRESSED, RIGHT_ALT_PRESSED, RIGHT_CONTROL_PRESSED, SHIFT_STATE_VALID,
 };
 
@@ -641,14 +641,14 @@ impl KeyboardHidHandler {
             return Err(EfiError::NotFound);
         };
 
-        let mut hii_handle: r_efi::hii::Handle = ptr::null_mut();
+        let mut hii_handle: efi::hii::Handle = ptr::null_mut();
         // SAFETY: hii_database_protocol_ptr is a valid HII database protocol pointer and arguments follow the UEFI API.
         let status = unsafe {
             (hii_database_protocol.new_package_list)(
                 hii_database_protocol_ptr,
-                layout::get_default_keyboard_pkg_list_buffer().as_ptr() as *const r_efi::hii::PackageListHeader,
+                layout::get_default_keyboard_pkg_list_buffer().as_ptr() as *const efi::hii::PackageListHeader,
                 ptr::null_mut(),
-                &mut hii_handle as *mut r_efi::hii::Handle,
+                &mut hii_handle as *mut efi::hii::Handle,
             )
         };
 
@@ -1131,7 +1131,7 @@ pub(crate) mod test {
         ReportDescriptor, ReportField, VariableField,
         report_data_types::{ReportAttributes, Usage},
     };
-    use r_efi::{efi, protocols};
+    use patina::standard::efi::{self, protocols};
 
     use super::*;
 
@@ -2195,7 +2195,7 @@ pub(crate) mod test {
     mod ctrl_alt_del_tests {
         use super::*;
         use core::sync::atomic::{AtomicBool, Ordering};
-        use r_efi::protocols::simple_text_input_ex::{
+        use patina::standard::efi::protocols::simple_text_input_ex::{
             KeyData, KeyState, LEFT_ALT_PRESSED, LEFT_CONTROL_PRESSED, RIGHT_ALT_PRESSED, RIGHT_CONTROL_PRESSED,
             SHIFT_STATE_VALID,
         };

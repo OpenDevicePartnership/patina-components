@@ -74,6 +74,7 @@ fn install_usb_hid_driver_binding(
 #[cfg(test)]
 mod test {
     use super::*;
+    use patina::standard::efi;
     use patina::{
         component::service::uefi_services::{
             event::MockEventServices,
@@ -83,7 +84,6 @@ mod test {
         },
         error::EfiError,
     };
-    use r_efi::efi;
 
     fn event_and_timer_mocks() -> (Service<dyn EventServices>, Service<dyn TimerEventServices>) {
         (Service::mock(Box::new(MockEventServices::new())), Service::mock(Box::new(MockTimerEventServices::new())))

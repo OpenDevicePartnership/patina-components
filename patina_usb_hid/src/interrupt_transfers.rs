@@ -8,7 +8,7 @@
 //!
 use core::{ffi::c_void, time::Duration};
 
-use r_efi::{efi, efi::protocols::usb_io};
+use patina::standard::efi::{self, protocols::usb_io};
 
 use patina::{component::service::uefi_services::timer_event::TimerType, error::EfiError};
 

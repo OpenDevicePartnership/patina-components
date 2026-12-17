@@ -10,7 +10,7 @@ use alloc::vec;
 use core::{ffi::c_void, mem::size_of};
 
 use patina::error::EfiError;
-use r_efi::{efi, efi::protocols::usb_io};
+use patina::standard::efi::{self, protocols::usb_io};
 
 use crate::{control_transfers, device::UsbHidDescriptors, usb_hid_defs::*};
 

@@ -7,6 +7,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 use alloc::boxed::Box;
+use patina::standard::efi::{self, protocols::usb_io};
 use patina::{
     component::service::{
         Service,
@@ -21,7 +22,6 @@ use patina::{
     error::EfiError,
     uefi::tpl_mutex::TplMutex,
 };
-use r_efi::{efi, efi::protocols::usb_io};
 
 use crate::{
     control_transfers, descriptors,
