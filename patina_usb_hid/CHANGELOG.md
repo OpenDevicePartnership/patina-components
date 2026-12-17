@@ -2,6 +2,10 @@
 
 ## Since Last Release
 
+## 0.2.0
+
+- Access UEFI definitions through `patina::standard::efi` instead of depending directly on `r-efi`.
+
 ## 0.1.0
 
 - Publish as `patina_usb_hid`, retaining version `0.1.0` under the new package name. Replace `usb_hid` with
