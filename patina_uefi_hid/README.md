@@ -55,15 +55,14 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 
 - [`hidparser`](https://crates.io/crates/hidparser) — HID report descriptor parsing.
 - [`patina`](https://crates.io/crates/patina) — Patina component SDK (UEFI services: protocol, event, timer, and TPL services;
-  driver binding).
-- [`r-efi`](https://crates.io/crates/r-efi) — Rust UEFI type definitions.
+  driver binding), including UEFI type definitions through `patina::standard::efi`.
 
 ## Platform Integration
 
 To include `patina_uefi_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add `patina_uefi_hid = "0.2.0"` as a dependency to the binary crate's `Cargo.toml`.
+1. Add `patina_uefi_hid = "0.3.0"` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 

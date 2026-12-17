@@ -2,6 +2,10 @@
 
 ## Since Last Release
 
+## 0.3.0
+
+- Access UEFI definitions through `patina::standard::efi` instead of depending directly on `r-efi`.
+
 ## 0.2.0
 
 - Publish as `patina_uefi_hid`, retaining version `0.2.0` under the new package name. Replace `uefi_hid` with
