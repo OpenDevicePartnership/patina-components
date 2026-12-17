@@ -15,7 +15,8 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
 use patina::{
     component::{
-        Storage, component,
+        component,
+        params::Commands,
         service::{
             IntoService, Service,
             random::{Random, RandomAlgorithm, RandomError, RandomNumberGenerator, RngAlgorithmImpl},
@@ -126,13 +127,18 @@ impl RngProducer {
 
     fn add_source<T: RngAlgorithmImpl + 'static>(&mut self, source: T) {
         let algo = source.algorithm();
-        debug_assert!(!self.algorithms.contains(&algo), "Duplicate RNG algorithm added");
+        if self.algorithms.contains(&algo) {
+            log::error!("Duplicate RNG algorithm added: {:?}", algo);
+            debug_assert!(false);
+            return;
+        }
+
         let boxed: Arc<dyn RngAlgorithmImpl> = Arc::new(source);
         self.algorithms.push(algo);
         self.sources.push(boxed);
     }
 
-    fn entry_point(self, storage: &mut Storage) -> patina::error::Result<()> {
+    fn entry_point(self, mut commands: Commands) -> patina::error::Result<()> {
         if self.sources.is_empty() {
             log::error!("No RNG sources available!");
             return Err(EfiError::NotFound);
@@ -162,7 +168,7 @@ impl RngProducer {
 
         log::info!("RNG sources available: {:?}", self.algorithms);
 
-        storage.add_service(self);
+        commands.add_service(self);
         Ok(())
     }
 }
@@ -228,9 +234,7 @@ mod tests {
             random.get_rng_with_algorithm(RandomAlgorithm::Sp80090Ctr256),
             Err(RandomError::UnsupportedAlgorithm)
         ));
-        let mut storage = Storage::new();
-        assert_eq!(random.entry_point(&mut storage), Err(EfiError::NotFound));
-        assert!(storage.get_service::<dyn Random>().is_none());
+        assert_eq!(random.entry_point(Commands::mock()), Err(EfiError::NotFound));
     }
 
     #[test]
@@ -274,11 +278,9 @@ mod tests {
         source.expect_generate().once().return_const(Ok(0x0123_4567_89ab_cdef_u64));
         let producer = RngProducer::new_empty().with_u64_source(source);
 
-        let mut storage = Storage::new();
-        producer.entry_point(&mut storage).unwrap();
-        let random = storage.get_service::<dyn Random>().unwrap();
-        assert_eq!(random.supported_algorithms(), &[RandomAlgorithm::Sp80090Ctr256]);
-        assert_eq!(random.get_rng().unwrap().generate::<u64>(), Ok(0x0123_4567_89ab_cdef));
+        assert_eq!(producer.supported_algorithms(), &[RandomAlgorithm::Sp80090Ctr256]);
+        assert_eq!(producer.get_rng().unwrap().generate::<u64>(), Ok(0x0123_4567_89ab_cdef));
+        assert_eq!(producer.entry_point(Commands::mock()), Ok(()));
     }
 
     #[test]
@@ -289,9 +291,7 @@ mod tests {
             let mut producer = RngProducer::new_empty().with_u64_source(source);
             producer.algorithms = algorithms;
 
-            let mut storage = Storage::new();
-            assert_eq!(producer.entry_point(&mut storage), Err(EfiError::DeviceError));
-            assert!(storage.get_service::<dyn Random>().is_none());
+            assert_eq!(producer.entry_point(Commands::mock()), Err(EfiError::DeviceError));
         }
     }
 
@@ -302,9 +302,7 @@ mod tests {
         let mut producer = RngProducer::new_empty().with_u64_source(source);
         producer.algorithms[0] = RandomAlgorithm::Sp80090Hmac256;
 
-        let mut storage = Storage::new();
-        assert_eq!(producer.entry_point(&mut storage), Err(EfiError::DeviceError));
-        assert!(storage.get_service::<dyn Random>().is_none());
+        assert_eq!(producer.entry_point(Commands::mock()), Err(EfiError::DeviceError));
     }
 
     #[test]
@@ -315,9 +313,7 @@ mod tests {
         secure.expect_algorithm().times(2).return_const(RandomAlgorithm::Sp80090Ctr256);
         let producer = RngProducer::new_empty().with_u64_source(insecure).with_u64_source(secure);
 
-        let mut storage = Storage::new();
-        assert_eq!(producer.entry_point(&mut storage), Err(EfiError::DeviceError));
-        assert!(storage.get_service::<dyn Random>().is_none());
+        assert_eq!(producer.entry_point(Commands::mock()), Err(EfiError::DeviceError));
     }
 
     #[test]
