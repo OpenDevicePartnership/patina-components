@@ -31,8 +31,8 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                controller_driver::install_controller_driver, event::EventServices, protocol::ProtocolServices,
-                timer_event::TimerEventServices, tpl::TplServices,
+                driver_model::controller_driver::install_controller_driver, event::EventServices,
+                protocol::ProtocolServices, timer_event::TimerEventServices, tpl::TplServices,
             },
         },
     },
@@ -49,10 +49,10 @@ pub struct UsbHidComponent;
 impl UsbHidComponent {
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
-        events: Service<dyn EventServices>,
-        timers: Service<dyn TimerEventServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        events: Service<EventServices>,
+        timers: Service<TimerEventServices>,
+        tpl: Service<TplServices>,
     ) -> Result<()> {
         install_usb_hid_driver_binding(protocols, events, timers, tpl)
     }
@@ -62,12 +62,16 @@ impl UsbHidComponent {
 ///
 /// Separated from the component entry point to allow testing with mock services.
 fn install_usb_hid_driver_binding(
-    protocols: Service<dyn ProtocolServices>,
-    events: Service<dyn EventServices>,
-    timers: Service<dyn TimerEventServices>,
-    tpl: Service<dyn TplServices>,
+    protocols: Service<ProtocolServices>,
+    events: Service<EventServices>,
+    timers: Service<TimerEventServices>,
+    tpl: Service<TplServices>,
 ) -> Result<()> {
-    install_controller_driver(protocols, tpl, driver::UsbHidDriver::new(protocols, events, timers, tpl))?;
+    install_controller_driver(
+        protocols.clone(),
+        tpl.clone(),
+        driver::UsbHidDriver::new(protocols, events, timers, tpl),
+    )?;
     Ok(())
 }
 
@@ -77,21 +81,24 @@ mod test {
     use patina::standard::efi;
     use patina::{
         component::service::uefi_services::{
-            event::MockEventServices,
+            event::MockEventServicesBackend,
             handle::Handle,
-            protocol::{MockProtocolServices, ProtocolError},
-            timer_event::MockTimerEventServices,
+            protocol::{MockProtocolServicesBackend, ProtocolError},
+            timer_event::MockTimerEventServicesBackend,
         },
         error::EfiError,
     };
 
-    fn event_and_timer_mocks() -> (Service<dyn EventServices>, Service<dyn TimerEventServices>) {
-        (Service::mock(Box::new(MockEventServices::new())), Service::mock(Box::new(MockTimerEventServices::new())))
+    fn event_and_timer_mocks() -> (Service<EventServices>, Service<TimerEventServices>) {
+        (
+            EventServices::mock(MockEventServicesBackend::new()),
+            TimerEventServices::mock(MockTimerEventServicesBackend::new()),
+        )
     }
 
     #[test]
     fn install_usb_hid_binding_should_install_a_binding() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_agent().times(1).returning(|| Ok(Handle::from_raw(0x5678 as efi::Handle).unwrap()));
         protocols.expect_image_handle().times(1).returning(|| Handle::from_raw(0x1234 as efi::Handle).unwrap());
         protocols
@@ -105,7 +112,7 @@ mod test {
         let (events, timers) = event_and_timer_mocks();
 
         install_usb_hid_driver_binding(
-            Service::mock(Box::new(protocols)),
+            ProtocolServices::mock(protocols),
             events,
             timers,
             crate::test_stubs::mock_tpl_services(),
@@ -115,12 +122,12 @@ mod test {
 
     #[test]
     fn install_usb_hid_binding_handles_failure() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_agent().returning(|| Err(ProtocolError::Internal));
         let (events, timers) = event_and_timer_mocks();
         assert!(
             install_usb_hid_driver_binding(
-                Service::mock(Box::new(protocols)),
+                ProtocolServices::mock(protocols),
                 events,
                 timers,
                 crate::test_stubs::mock_tpl_services(),
@@ -128,14 +135,14 @@ mod test {
             .is_err()
         );
 
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_agent().returning(|| Ok(Handle::from_raw(0x5678 as efi::Handle).unwrap()));
         protocols.expect_image_handle().times(1).returning(|| Handle::from_raw(0x1234 as efi::Handle).unwrap());
         protocols.expect_install_interface().returning(|_, _, _| Err(ProtocolError::OutOfResources));
         let (events, timers) = event_and_timer_mocks();
         assert_eq!(
             install_usb_hid_driver_binding(
-                Service::mock(Box::new(protocols)),
+                ProtocolServices::mock(protocols),
                 events,
                 timers,
                 crate::test_stubs::mock_tpl_services(),
