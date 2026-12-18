@@ -4,6 +4,7 @@ members = [
     "patina_mm",
     "patina_mm_cpu",
     "patina_pcd",
+    "patina_performance",
     "patina_samples",
     "patina_sbom",
     "patina_smbios",

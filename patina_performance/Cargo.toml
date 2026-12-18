@@ -1,0 +1,29 @@
+[package]
+name = "patina_performance"
+version = "0.0.0"
+rust-version = "1.95"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+readme = "README.md"
+description = "Performance measurement infrastructure."
+keywords = ["uefi", "firmware", "performance"]
+categories = ["embedded", "no-std", "hardware-support"]
+
+[lints]
+workspace = true
+
+[dependencies]
+log = { version = "0.4", default-features = false }
+patina = { version = "24.7.2", features = ["alloc"] }
+zerocopy = { version = "0.8", features = ["derive"] }
+
+[dev-dependencies]
+patina = { version = "24.7.2", features = ["mockall"] }
+patina_dxe_core = "24.7.2"
+patina_ffs_extractors = "24.7.2"
+
+[features]
+std = ["patina/std"]
+# All non-std features to test in CI
+ci_features = []

@@ -55,6 +55,7 @@ words:
   - "gread"
   - "guids"
   - "gwrite"
+  - "inmodule"
   - "jedec"
   - "lctrl"
   - "lpddr"
