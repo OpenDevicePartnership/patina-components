@@ -9,10 +9,10 @@
 //! moved into the closure. The callback calls [`ControllerStateRef::with_protocol`] on each tick, and the driver
 //! closes the timer in `stop()`.
 //!
-//! [`ControllerDriver`]: patina::component::service::uefi_services::controller_driver::ControllerDriver
-//! [`StartContext::state_ref`]: patina::component::service::uefi_services::controller_driver::StartContext::state_ref
-//! [`ControllerStateRef`]: patina::component::service::uefi_services::controller_driver::ControllerStateRef
-//! [`ControllerStateRef::with_protocol`]: patina::component::service::uefi_services::controller_driver::ControllerStateRef::with_protocol
+//! [`ControllerDriver`]: patina::component::service::uefi_services::driver_model::controller_driver::ControllerDriver
+//! [`StartContext::state_ref`]: patina::component::service::uefi_services::driver_model::controller_driver::StartContext::state_ref
+//! [`ControllerStateRef`]: patina::component::service::uefi_services::driver_model::controller_driver::ControllerStateRef
+//! [`ControllerStateRef::with_protocol`]: patina::component::service::uefi_services::driver_model::controller_driver::ControllerStateRef::with_protocol
 //!
 //! ## License
 //!
@@ -29,13 +29,15 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                controller_driver::{
-                    ControllerDriver, StartContext, StopContext, SupportedContext, install_controller_driver,
+                driver_model::{
+                    controller_driver::{
+                        ControllerDriver, StartContext, StopContext, SupportedContext, install_controller_driver,
+                    },
+                    driver::DriverServices,
                 },
-                driver::DriverServices,
                 event::{Event, EventError, EventServices},
-                protocol::{Handle, ProtocolError, ProtocolServices, ProtocolServicesExt},
-                timer_event::{TimerEventServices, TimerEventServicesExt, TimerType, Tpl},
+                protocol::{Handle, ProtocolError, ProtocolServices},
+                timer_event::{TimerEventServices, TimerType, Tpl},
                 tpl::TplServices,
             },
         },
@@ -96,8 +98,8 @@ fn event_error(err: EventError) -> ProtocolError {
 
 /// Polls the media of every Block I/O controller it manages.
 struct MediaWatcher {
-    timers: Service<dyn TimerEventServices>,
-    events: Service<dyn EventServices>,
+    timers: Service<TimerEventServices>,
+    events: Service<EventServices>,
 }
 
 impl ControllerDriver for MediaWatcher {
@@ -155,13 +157,13 @@ impl MediaWatcherSample {
 
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
-        drivers: Service<dyn DriverServices>,
-        timers: Service<dyn TimerEventServices>,
-        events: Service<dyn EventServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        drivers: Service<DriverServices>,
+        timers: Service<TimerEventServices>,
+        events: Service<EventServices>,
+        tpl: Service<TplServices>,
     ) -> Result<()> {
-        install_controller_driver(protocols, tpl, MediaWatcher { timers, events })?;
+        install_controller_driver(protocols.clone(), tpl, MediaWatcher { timers, events })?;
 
         for controller in protocols.locate_handles_for::<BlockIo>()? {
             if let Err(err) = drivers.connect_controller(controller, false) {
