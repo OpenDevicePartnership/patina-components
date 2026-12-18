@@ -21,7 +21,7 @@ use patina::{
         service::{
             IntoService, Service,
             pcd::{Pcd, PcdError, PcdToken},
-            uefi_services::protocol::{ProtocolServices, ProtocolServicesExt, ProtocolToken},
+            uefi_services::protocol::{ProtocolServices, ProtocolToken},
         },
     },
     error::{EfiError, Result as PatinaResult},
@@ -33,7 +33,7 @@ use patina::{
 #[derive(Debug, Default, IntoService)]
 #[service(dyn Pcd)]
 pub struct PcdProvider {
-    state: Option<(Service<dyn ProtocolServices>, ProtocolToken<PcdProtocol>)>,
+    state: Option<(Service<ProtocolServices>, ProtocolToken<PcdProtocol>)>,
 }
 
 impl PcdProvider {
@@ -44,12 +44,13 @@ impl PcdProvider {
 
     /// Resolves the `PCD_PROTOCOL` interface, or `None` if `PcdProvider` has not been
     /// dispatched yet, or the interface its token refers to is no longer installed.
+    /// The returned reference is bound to the provider's borrow.
     ///
     /// ## Panics
     ///
     /// Panics in debug builds if called before `entry_point` runs. This cannot happen through normal dispatch,
     /// since `PcdProvider` is only registered as a service after `entry_point` stores its token.
-    fn pcd(&self) -> Option<&'static PcdProtocol> {
+    fn pcd(&self) -> Option<&PcdProtocol> {
         let Some((protocols, token)) = &self.state else {
             patina::log_debug_assert!("PcdProvider must be dispatched before its service methods are called");
             return None;
@@ -63,7 +64,7 @@ impl PcdProvider {
     fn entry_point(
         mut self,
         _protocol: Protocol<PcdProtocol>,
-        protocols: Service<dyn ProtocolServices>,
+        protocols: Service<ProtocolServices>,
         mut commands: Commands,
     ) -> PatinaResult<()> {
         let token = protocols.locate_token::<PcdProtocol>()?;
@@ -276,7 +277,7 @@ mod tests {
     use core::ptr::NonNull;
     use patina::BinaryGuid;
     use patina::component::service::uefi_services::protocol::{
-        Handle, MockProtocolServices, ProtocolError, ProtocolPtr,
+        Handle, MockProtocolServicesBackend, ProtocolError, ProtocolPtr,
     };
     use patina::pi::protocol::pcd::PcdCallback;
 
@@ -546,10 +547,10 @@ mod tests {
         Handle::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()
     }
 
-    /// A `MockProtocolServices` whose single handle resolves to `FAKE_PROTOCOL`, suitable for both
+    /// A `MockProtocolServicesBackend` whose single handle resolves to `FAKE_PROTOCOL`, suitable for both
     /// `locate_token` (using `locate_handles`) and `resolve` (using `interface_on_handle`).
-    fn mock_protocols() -> MockProtocolServices {
-        let mut mock = MockProtocolServices::new();
+    fn mock_protocols() -> MockProtocolServicesBackend {
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().returning(|_| Ok(alloc::vec![fake_handle()]));
         mock.expect_interface_on_handle().returning(|_, _| {
             Ok(ProtocolPtr::from_raw(core::ptr::addr_of!(FAKE_PROTOCOL).cast::<c_void>().cast_mut()).unwrap())
@@ -558,7 +559,7 @@ mod tests {
     }
 
     fn provider() -> PcdProvider {
-        let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock_protocols()));
+        let protocols = ProtocolServices::mock(mock_protocols());
         let token = ProtocolToken::<PcdProtocol>::new(fake_handle());
         PcdProvider { state: Some((protocols, token)) }
     }
@@ -594,17 +595,17 @@ mod tests {
 
     #[test]
     fn test_pcd_provider_entry_point_registers_service() {
-        let protocol = Protocol::mock(&FAKE_PROTOCOL);
-        let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock_protocols()));
+        let protocols = ProtocolServices::mock(mock_protocols());
+        let protocol = Protocol::mock(fake_handle(), protocols.clone());
         assert!(PcdProvider::new().entry_point(protocol, protocols, Commands::mock()).is_ok());
     }
 
     #[test]
     fn test_pcd_provider_entry_point_fails_if_locate_token_fails() {
-        let protocol = Protocol::mock(&FAKE_PROTOCOL);
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_locate_handles().returning(|_| Err(ProtocolError::NotFound));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock));
+        let protocols = ProtocolServices::mock(mock);
+        let protocol = Protocol::mock(fake_handle(), protocols.clone());
         assert!(PcdProvider::new().entry_point(protocol, protocols, Commands::mock()).is_err());
     }
 
@@ -824,9 +825,9 @@ mod tests {
         // A protocol that was located once at dispatch time (so a `ProtocolToken` for it exists),
         // but is no longer installed on that handle when a later service call tries to resolve it,
         // must return errors rather than panic.
-        let mut mock = MockProtocolServices::new();
+        let mut mock = MockProtocolServicesBackend::new();
         mock.expect_interface_on_handle().returning(|_, _| Err(ProtocolError::NotFound));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(alloc::boxed::Box::new(mock));
+        let protocols = ProtocolServices::mock(mock);
         let token = ProtocolToken::<PcdProtocol>::new(fake_handle());
         let provider = PcdProvider { state: Some((protocols, token)) };
 
