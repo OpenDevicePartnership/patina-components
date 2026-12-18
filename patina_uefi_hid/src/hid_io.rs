@@ -36,7 +36,7 @@ use core::{any::Any, ffi::c_void, mem::ManuallyDrop, slice::from_raw_parts};
 
 #[cfg(test)]
 use mockall::automock;
-use r_efi::efi;
+use patina::standard::efi;
 
 #[cfg(test)]
 use self::protocol::HID_IO_PROTOCOL_GUID;
@@ -421,7 +421,7 @@ pub(crate) mod test {
     use alloc::{boxed::Box, vec};
     use core::ffi::c_void;
 
-    use r_efi::efi;
+    use patina::standard::efi;
 
     use super::protocol::{HidIoReportCallback, HidReportType};
     use crate::test_stubs::{mock_services, test_handle};

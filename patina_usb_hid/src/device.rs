@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use core::ffi::c_void;
 
-use r_efi::efi::protocols::usb_io;
+use patina::standard::efi::protocols::usb_io;
 
 use patina::{
     component::service::{

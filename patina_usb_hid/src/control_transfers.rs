@@ -9,7 +9,7 @@
 use core::ffi::c_void;
 
 use patina::error::EfiError;
-use r_efi::{efi, efi::protocols::usb_io};
+use patina::standard::efi::{self, protocols::usb_io};
 
 use crate::usb_hid_defs::*;
 

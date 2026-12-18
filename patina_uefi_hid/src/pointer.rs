@@ -24,7 +24,7 @@ use alloc::{
 };
 use core::ptr::NonNull;
 
-use r_efi::protocols;
+use patina::standard::efi::protocols;
 
 use hidparser::{
     CollectionId, FieldAccessError, ReportField, VariableField,
@@ -489,7 +489,7 @@ mod test {
         VariableField,
         report_data_types::{ReportAttributes, Usage},
     };
-    use r_efi::efi;
+    use patina::standard::efi;
 
     use super::*;
 

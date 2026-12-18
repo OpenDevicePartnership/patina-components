@@ -1,7 +1,7 @@
 [package]
 name = "patina_usb_hid"
 description = "USB HID driver that produces the HidIo protocol as a Patina component."
-version = "0.1.0"
+version = "0.2.0"
 readme = "README.md"
 license.workspace = true
 edition.workspace = true
@@ -18,7 +18,6 @@ std = ["patina/std"]
 [dependencies]
 log = { version = "0.4", default-features = false }
 patina = { version = "24.6.0", features = ["alloc"] }
-r-efi = { version = "7", default-features = false }
 
 [dev-dependencies]
 mockall = { version = "0.15.0" }
