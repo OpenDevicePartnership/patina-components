@@ -7,7 +7,7 @@
 //! The SDK opens and closes the protocol and keeps each controller's state, so the driver only implements what
 //! is specific to it.
 //!
-//! [`ControllerDriver`]: patina::component::service::uefi_services::controller_driver::ControllerDriver
+//! [`ControllerDriver`]: patina::component::service::uefi_services::driver_model::controller_driver::ControllerDriver
 //!
 //! ## License
 //!
@@ -22,11 +22,13 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                controller_driver::{
-                    ControllerDriver, StartContext, StopContext, SupportedContext, install_controller_driver,
+                driver_model::{
+                    controller_driver::{
+                        ControllerDriver, StartContext, StopContext, SupportedContext, install_controller_driver,
+                    },
+                    driver::DriverServices,
                 },
-                driver::DriverServices,
-                protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt},
+                protocol::{ProtocolError, ProtocolServices},
                 tpl::TplServices,
             },
         },
@@ -82,11 +84,11 @@ impl DriverBindingProducerSample {
 
     fn entry_point(
         self,
-        protocols: Service<dyn ProtocolServices>,
-        drivers: Service<dyn DriverServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        drivers: Service<DriverServices>,
+        tpl: Service<TplServices>,
     ) -> Result<()> {
-        let driver = install_controller_driver(protocols, tpl, SampleDriver)?;
+        let driver = install_controller_driver(protocols.clone(), tpl, SampleDriver)?;
 
         for controller in protocols.locate_handles_for::<SampleVendorProtocol>()? {
             if let Err(err) = drivers.connect_controller(controller, false) {
