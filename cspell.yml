@@ -12,12 +12,13 @@ dictionaries:
   - "makefile"
   - "rust"
 ignorePaths:
-  - "**/target/**"
   - "**/book/**"
   - "**/docs/mermaid.min.js"
-  - "supply-chain/**"
+  - "**/target/**"
+  - "CODEOWNERS"
   - "deny.toml"
   - "Makefile.toml"
+  - "supply-chain/**"
 # ignore hex numbers, asm blocks and patterns like xxxx'xxxxx used in describing bit patterns
 ignoreRegExpList:
   - "/0x[0-9a-fA-F]+/"
@@ -29,6 +30,7 @@ caseSensitive: false
 allowCompoundWords: true
 words:
   - "CoSWID"
+  - "cpuid"
   - "CycloneDX"
   - "Depex"
   - "Deque"
@@ -47,10 +49,13 @@ words:
   - "OEMID"
   - "Pread"
   - "Pwrite"
+  - "rdrand"
   - "rlibs"
+  - "rndr"
   - "sysreg"
-  - "unshifted"
   - "Unregisters"
+  - "unshifted"
   - "unsignaled"
   - "withf"
   - "writelncrlf"
+  - "zbuild"
