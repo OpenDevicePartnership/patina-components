@@ -15,8 +15,8 @@ use patina::{
             Service,
             performance::PerformanceManager,
             uefi_services::{
-                event::{EventServices, EventServicesExt, Tpl},
-                protocol::{ProtocolServices, ProtocolServicesExt},
+                event::{EventServices, Tpl},
+                protocol::ProtocolServices,
             },
         },
     },
@@ -28,7 +28,7 @@ use patina::{
         ACPI_CHECKSUM_OFFSET, AcpiDescriptionHeader,
         sbom::{ACPI_SBOM_TABLE_REVISION, ACPI_SBOM_TABLE_SIGNATURE, SbomEntryView},
     },
-    vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID,
+    vendor_protocols::sbom::SbomProtocol,
 };
 use zerocopy::IntoBytes;
 
@@ -67,8 +67,8 @@ impl SbomComponent {
     fn entry_point(
         self,
         hobs: Option<Hob<SbomHob>>,
-        events: Service<dyn EventServices>,
-        protocols: Service<dyn ProtocolServices>,
+        events: Service<EventServices>,
+        protocols: Service<ProtocolServices>,
         performance: Option<Service<dyn PerformanceManager>>,
     ) -> Result<(), EfiError> {
         let mut entries = Vec::new();
@@ -80,11 +80,11 @@ impl SbomComponent {
         events.on_event_group_self_managed(
             BinaryGuid(efi::EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES),
             Tpl::Callback,
-            move |event| {
+            move |context| {
                 if let Err(error) = publish(self.header, &mut entries, &protocols, performance.as_ref()) {
                     log::error!("SBOM: failed to publish ACPI table: {error}");
                 }
-                if let Err(error) = events.close_event(event) {
+                if let Err(error) = context.close() {
                     log::error!("SBOM: failed to close Before ExitBootServices event: {error:?}");
                 }
             },
@@ -96,19 +96,23 @@ impl SbomComponent {
 fn publish(
     header: AcpiDescriptionHeader,
     entries: &mut Vec<Vec<u8>>,
-    protocols: &Service<dyn ProtocolServices>,
+    protocols: &Service<ProtocolServices>,
     performance: Option<&Service<dyn PerformanceManager>>,
 ) -> Result<(), EfiError> {
-    for handle in protocols.locate_handles(SBOM_PROTOCOL_GUID)? {
-        let interface = protocols.interface_on_handle(handle, SBOM_PROTOCOL_GUID)?;
-        let pointer = NonNull::new(interface.as_raw().cast()).ok_or(EfiError::InvalidParameter)?;
-        // SAFETY: The SBOM provider guarantees a readable header and complete declared payload. At TPL Callback,
-        // image-unload application code cannot run while this immediate copy is performed.
-        // The pointer is used only here and is never retained after the notification.
-        match unsafe { SbomEntryView::from_raw(pointer) } {
-            Ok(entry) => append_entry(entries, entry.as_bytes())?,
-            Err(error) => log::warn!("SBOM: ignoring invalid entry on handle {handle:?}: {error}"),
-        }
+    for handle in protocols.locate_handles_for::<SbomProtocol>()? {
+        protocols.with_protocol_on::<SbomProtocol, _>(handle, |header| {
+            let pointer = NonNull::from(header).cast();
+            // SAFETY: The SBOM provider guarantees a readable header and complete declared payload. At TPL Callback,
+            // image-unload application code cannot run while this immediate copy is performed.
+            // The pointer is used only here and is never retained after the notification.
+            match unsafe { SbomEntryView::from_raw(pointer) } {
+                Ok(entry) => append_entry(entries, entry.as_bytes()),
+                Err(error) => {
+                    log::warn!("SBOM: ignoring invalid entry on handle {handle:?}: {error}");
+                    Ok(())
+                }
+            }
+        })??;
     }
     if entries.is_empty() {
         return Ok(());
@@ -170,14 +174,15 @@ mod tests {
             service::{
                 performance::MockPerformanceManager,
                 uefi_services::{
-                    event::{Event, EventError, MockEventServices},
-                    protocol::{Handle, MockProtocolServices, ProtocolError, ProtocolPtr},
+                    event::{Event, EventError, MockEventServicesBackend},
+                    protocol::{Handle, MockProtocolServicesBackend, ProtocolError, ProtocolPtr},
                 },
             },
         },
         protocol::ProtocolInterface,
         standard::efi,
         uefi::acpi_table::sbom::{ACPI_SBOM_TABLE_ENTRY_R4, SbomEntryHeaderR4, SbomTable},
+        vendor_protocols::sbom::PROTOCOL_GUID as SBOM_PROTOCOL_GUID,
     };
 
     #[repr(C)]
@@ -239,8 +244,8 @@ mod tests {
         bytes
     }
 
-    fn events() -> MockEventServices {
-        let mut events = MockEventServices::new();
+    fn events() -> MockEventServicesBackend {
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(1).returning(|group, tpl, mut callback| {
             assert_eq!(group, BinaryGuid(efi::EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES));
             assert_eq!(tpl, Tpl::Callback);
@@ -252,8 +257,8 @@ mod tests {
         events
     }
 
-    fn protocols(acpi: &TestAcpiProtocol, entries: Vec<Vec<u8>>) -> MockProtocolServices {
-        let mut protocols = MockProtocolServices::new();
+    fn protocols(acpi: &TestAcpiProtocol, entries: Vec<Vec<u8>>) -> MockProtocolServicesBackend {
+        let mut protocols = MockProtocolServicesBackend::new();
         let count = entries.len();
         protocols.expect_locate_handles().times(1).returning(move |guid| {
             assert_eq!(guid, SBOM_PROTOCOL_GUID);
@@ -297,8 +302,8 @@ mod tests {
         publisher()
             .entry_point(
                 Some(hobs),
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b"image-one"), entry(b"image-two")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b"image-one"), entry(b"image-two")])),
                 None,
             )
             .unwrap();
@@ -313,8 +318,8 @@ mod tests {
         publisher()
             .entry_point(
                 Some(Hob::mock(vec![SbomHob::parse(&entry(b"hob")).unwrap()])),
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![])),
                 None,
             )
             .unwrap();
@@ -330,8 +335,8 @@ mod tests {
         publisher()
             .entry_point(
                 Some(Hob::mock(vec![SbomHob::parse(&first).unwrap()])),
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![old.clone(), first.clone(), second.clone()]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![old.clone(), first.clone(), second.clone()])),
                 None,
             )
             .unwrap();
@@ -353,12 +358,7 @@ mod tests {
         ];
         let inputs = expected.clone();
         publisher()
-            .entry_point(
-                None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, inputs))),
-                None,
-            )
+            .entry_point(None, EventServices::mock(events()), ProtocolServices::mock(protocols(&acpi, inputs)), None)
             .unwrap();
         expected.sort_unstable();
         let tables = acpi.tables.borrow();
@@ -377,11 +377,11 @@ mod tests {
                     SbomHob::parse(&entry(b"aaa")).unwrap(),
                     SbomHob::parse(&entry(b"bbb")).unwrap(),
                 ])),
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(
                     &acpi,
                     vec![entry(b"ccc"), entry(b"bbb"), entry(b"ccc"), entry(b"aaa")],
-                ))),
+                )),
                 None,
             )
             .unwrap();
@@ -394,8 +394,8 @@ mod tests {
         publisher()
             .entry_point(
                 Some(Hob::mock(vec![SbomHob::parse(&entry(b"")).unwrap()])),
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b""), entry(b"")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b""), entry(b"")])),
                 None,
             )
             .unwrap();
@@ -417,12 +417,7 @@ mod tests {
         inputs.extend(expected.clone());
         inputs.reverse();
         publisher()
-            .entry_point(
-                None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, inputs))),
-                None,
-            )
+            .entry_point(None, EventServices::mock(events()), ProtocolServices::mock(protocols(&acpi, inputs)), None)
             .unwrap();
         expected.sort_unstable();
         let tables = acpi.tables.borrow();
@@ -438,8 +433,8 @@ mod tests {
         publisher()
             .entry_point(
                 None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b"")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b"")])),
                 None,
             )
             .unwrap();
@@ -466,8 +461,8 @@ mod tests {
         publisher()
             .entry_point(
                 None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b"image"), entry(b"image")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b"image"), entry(b"image")])),
                 Some(Service::mock(Box::new(performance))),
             )
             .unwrap();
@@ -477,11 +472,9 @@ mod tests {
     #[test]
     fn test_sbom_component_no_entries_skips_installation() {
         let acpi = TestAcpiProtocol::new(efi::Status::SUCCESS);
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_locate_handles().times(1).returning(|_| Ok(Vec::new()));
-        publisher()
-            .entry_point(None, Service::mock(Box::new(events())), Service::mock(Box::new(protocols)), None)
-            .unwrap();
+        publisher().entry_point(None, EventServices::mock(events()), ProtocolServices::mock(protocols), None).unwrap();
         assert!(acpi.tables.borrow().is_empty());
     }
 
@@ -495,8 +488,8 @@ mod tests {
         publisher()
             .entry_point(
                 None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![bad_revision, bad_header, entry(b"valid")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![bad_revision, bad_header, entry(b"valid")])),
                 None,
             )
             .unwrap();
@@ -509,8 +502,8 @@ mod tests {
         publisher()
             .entry_point(
                 None,
-                Service::mock(Box::new(events())),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b"image")]))),
+                EventServices::mock(events()),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b"image")])),
                 None,
             )
             .unwrap();
@@ -520,45 +513,45 @@ mod tests {
     #[test]
     fn test_sbom_component_publish_propagates_installation_status() {
         let acpi = TestAcpiProtocol::new(efi::Status::OUT_OF_RESOURCES);
-        let protocols = Service::mock(Box::new(protocols(&acpi, vec![entry(b"image")])) as Box<dyn ProtocolServices>);
+        let protocols = ProtocolServices::mock(protocols(&acpi, vec![entry(b"image")]));
         assert_eq!(publish(publisher().header, &mut Vec::new(), &protocols, None), Err(EfiError::OutOfResources));
     }
 
     #[test]
     fn test_sbom_component_missing_acpi_protocol() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_locate_handles().returning(|_| Ok(Vec::new()));
         protocols.expect_locate_interface().times(1).returning(|_| Err(ProtocolError::NotFound));
-        let protocols = Service::mock(Box::new(protocols) as Box<dyn ProtocolServices>);
+        let protocols = ProtocolServices::mock(protocols);
         assert_eq!(publish(publisher().header, &mut vec![entry(b"hob")], &protocols, None), Err(EfiError::NotFound));
     }
 
     #[test]
     fn test_sbom_component_discovery_failures() {
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_locate_handles().times(1).returning(|_| Err(ProtocolError::OutOfResources));
-        let protocols = Service::mock(Box::new(protocols) as Box<dyn ProtocolServices>);
+        let protocols = ProtocolServices::mock(protocols);
         assert_eq!(publish(publisher().header, &mut Vec::new(), &protocols, None), Err(EfiError::OutOfResources));
 
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols
             .expect_locate_handles()
             .times(1)
             .returning(|_| Ok(vec![Handle::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap()]));
         protocols.expect_interface_on_handle().times(1).returning(|_, _| Err(ProtocolError::NotFound));
-        let protocols = Service::mock(Box::new(protocols) as Box<dyn ProtocolServices>);
+        let protocols = ProtocolServices::mock(protocols);
         assert_eq!(publish(publisher().header, &mut Vec::new(), &protocols, None), Err(EfiError::NotFound));
     }
 
     #[test]
     fn test_sbom_component_event_registration_failure() {
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(1).returning(|_, _, _| Err(EventError::InvalidParameter));
         assert_eq!(
             publisher().entry_point(
                 None,
-                Service::mock(Box::new(events)),
-                Service::mock(Box::new(MockProtocolServices::new())),
+                EventServices::mock(events),
+                ProtocolServices::mock(MockProtocolServicesBackend::new()),
                 None
             ),
             Err(EfiError::InvalidParameter),
@@ -576,7 +569,7 @@ mod tests {
     #[test]
     fn test_sbom_component_event_close_reports_invalid_event() {
         let acpi = TestAcpiProtocol::new(efi::Status::SUCCESS);
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_create_event_for_group().times(1).returning(|_, _, mut callback| {
             let event = Event::from_raw(NonNull::<c_void>::dangling().as_ptr()).unwrap();
             callback(event);
@@ -586,8 +579,8 @@ mod tests {
         publisher()
             .entry_point(
                 None,
-                Service::mock(Box::new(events)),
-                Service::mock(Box::new(protocols(&acpi, vec![entry(b"image")]))),
+                EventServices::mock(events),
+                ProtocolServices::mock(protocols(&acpi, vec![entry(b"image")])),
                 None,
             )
             .unwrap();
