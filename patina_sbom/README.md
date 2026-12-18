@@ -22,7 +22,7 @@ code-first process. The struct definitions and the component implementation may 
 ## Components and Services
 
 - **SbomComponent**: Collects SBOM entries and publishes the combined ACPI table.
-  Requires `Service<dyn EventServices>` and `Service<dyn ProtocolServices>`, and
+  Requires `Service<EventServices>` and `Service<ProtocolServices>`, and
   optionally consumes SBOM GUID HOBs through an internal parser.
 
 This component does not produce a Rust service or install the per-image discovery protocols.
