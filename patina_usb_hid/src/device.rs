@@ -15,9 +15,9 @@ use patina::{
     component::service::{
         Service,
         uefi_services::{
-            controller_driver::ControllerStateRef,
+            driver_model::controller_driver::ControllerStateRef,
             event::{Event, EventServices},
-            protocol::{InstalledProtocol, ProtocolServices, ProtocolServicesExt},
+            protocol::{InstalledProtocol, ProtocolServices},
             timer_event::{TimerEventServices, TimerType},
             tpl::TplServices,
         },
@@ -70,11 +70,11 @@ pub struct UsbHidDevice {
 }
 
 /// Shared service handles, not separate service instances or mutable controller data.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct UsbHidServices {
-    pub(crate) protocols: Service<dyn ProtocolServices>,
-    pub(crate) events: Service<dyn EventServices>,
-    pub(crate) timers: Service<dyn TimerEventServices>,
+    pub(crate) protocols: Service<ProtocolServices>,
+    pub(crate) events: Service<EventServices>,
+    pub(crate) timers: Service<TimerEventServices>,
 }
 
 /// Complete per-controller state owned by ControllerDriver, separate from the published ABI wrapper.
@@ -82,7 +82,7 @@ pub struct UsbHidControllerState {
     pub(crate) descriptors: UsbHidDescriptors,
     pub(crate) services: UsbHidServices,
     /// All published accesses use shared references; mutable state is protected at TPL_NOTIFY.
-    pub(crate) mutable: TplMutex<UsbHidMutableState, Service<dyn TplServices>>,
+    pub(crate) mutable: TplMutex<UsbHidMutableState, Service<TplServices>>,
 }
 
 impl UsbHidControllerState {
@@ -167,18 +167,19 @@ mod test {
     #[test]
     fn dropping_controller_state_does_not_invoke_firmware_cleanup() {
         use patina::component::service::uefi_services::{
-            event::MockEventServices, protocol::MockProtocolServices, timer_event::MockTimerEventServices,
+            event::MockEventServicesBackend, protocol::MockProtocolServicesBackend,
+            timer_event::MockTimerEventServicesBackend,
         };
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_uninstall_interface().never();
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_close_event().never();
-        let mut timers = MockTimerEventServices::new();
+        let mut timers = MockTimerEventServicesBackend::new();
         timers.expect_set_timer().never();
         let services = UsbHidServices {
-            protocols: Service::mock(alloc::boxed::Box::new(protocols)),
-            events: Service::mock(alloc::boxed::Box::new(events)),
-            timers: Service::mock(alloc::boxed::Box::new(timers)),
+            protocols: ProtocolServices::mock(protocols),
+            events: EventServices::mock(events),
+            timers: TimerEventServices::mock(timers),
         };
         for transfer_active in [false, true] {
             let state = UsbHidControllerState {
@@ -187,7 +188,7 @@ mod test {
                     int_in_endpoint_descriptor: crate::usb_hid_defs::empty_usb_endpoint_descriptor(),
                     report_descriptor: Vec::new(),
                 },
-                services,
+                services: services.clone(),
                 mutable: TplMutex::new(
                     crate::test_stubs::mock_tpl_services(),
                     patina::uefi::boot_services::tpl::Tpl::NOTIFY,

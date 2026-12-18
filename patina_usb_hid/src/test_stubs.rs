@@ -13,16 +13,16 @@ use crate::{
     device::{UsbHidControllerState, UsbHidDevice},
     driver::UsbHidDriver,
 };
-use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use alloc::{rc::Rc, vec::Vec};
 use patina::component::service::{
     Service,
     uefi_services::{
-        controller_driver::{ControllerDriverRef, install_controller_driver},
-        event::{Event, MockEventServices},
+        driver_model::controller_driver::{ControllerDriverRef, install_controller_driver},
+        event::{Event, EventServices, MockEventServicesBackend},
         handle::Handle,
-        protocol::{MockProtocolServices, ProtocolPtr},
-        timer_event::MockTimerEventServices,
-        tpl::{MockTplServices, PreviousTpl, Tpl, TplServices},
+        protocol::{MockProtocolServicesBackend, ProtocolPtr, ProtocolServices},
+        timer_event::{MockTimerEventServicesBackend, TimerEventServices},
+        tpl::{MockTplServicesBackend, PreviousTpl, Tpl, TplServices},
     },
 };
 use patina::standard::efi::{self, protocols::usb_io};
@@ -52,7 +52,7 @@ impl<'a> TestDevice<'a> {
         let observed_device = device.clone();
         let usb = usb as *const usb_io::Protocol;
         let controller = test_handle(2);
-        let mut protocols = MockProtocolServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
         protocols.expect_register_agent().returning(|| Ok(test_handle(1)));
         protocols.expect_image_handle().returning(|| test_handle(3));
         protocols.expect_install_interface().returning_st(move |handle, guid, interface| {
@@ -70,18 +70,17 @@ impl<'a> TestDevice<'a> {
         });
         protocols.expect_close_interface().returning(|_, _, _, _| Ok(()));
         protocols.expect_uninstall_interface().returning(|_, _, _| Ok(()));
-        let mut events = MockEventServices::new();
+        let mut events = MockEventServicesBackend::new();
         events.expect_close_event().returning(|_| Ok(()));
-        let mut timers = MockTimerEventServices::new();
+        let mut timers = MockTimerEventServicesBackend::new();
         timers.expect_create_timer_event().returning(|_, _| Ok(Event::from_raw(0x42usize as *mut c_void).unwrap()));
         timers.expect_set_timer().returning(|_, _| Ok(()));
-        let protocols: Service<dyn patina::component::service::uefi_services::protocol::ProtocolServices> =
-            Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
         let tpl = mock_tpl_services();
         let driver = install_controller_driver(
-            protocols,
-            tpl,
-            UsbHidDriver::new(protocols, Service::mock(Box::new(events)), Service::mock(Box::new(timers)), tpl),
+            protocols.clone(),
+            tpl.clone(),
+            UsbHidDriver::new(protocols, EventServices::mock(events), TimerEventServices::mock(timers), tpl),
         )
         .unwrap();
         let binding = NonNull::<efi::protocols::driver_binding::Protocol>::new(binding.get()).unwrap();
@@ -218,11 +217,11 @@ pub(crate) fn controller_usb_io_stub() -> usb_io::Protocol {
     protocol
 }
 
-pub(crate) fn mock_tpl_services() -> Service<dyn TplServices> {
-    let mut tpl = MockTplServices::new();
+pub(crate) fn mock_tpl_services() -> Service<TplServices> {
+    let mut tpl = MockTplServicesBackend::new();
     tpl.expect_raise_tpl().withf(|tpl| *tpl == Tpl::Notify).returning(|_| PreviousTpl::from_raw(4));
     tpl.expect_restore_tpl().returning(|_| ());
-    Service::mock(Box::new(tpl))
+    TplServices::mock(tpl)
 }
 
 /// Creates a stub USB IO protocol with panicking function pointers.
