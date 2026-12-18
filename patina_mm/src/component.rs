@@ -1,8 +1,8 @@
 //! Management Mode (MM) Components
 //!
-//! This module provides components for interacting with MM from the DXE environment. These components ultimately do
-//! so through the `SwmMmiTrigger` service which is installed by the `SwMmiManager` component. The `Communicator`
-//! component leverages the `SwmMmiTrigger` service to exchange messages with MM.
+//! These components interact with MM from the DXE environment. [`sw_mmi_manager::SwMmiManager`] provides the
+//! `SwMmiTrigger` service, which [`communicator::MmCommunicator`] uses to exchange messages with MM.
+//! [`mm_records::MmRecordCollector`] uses the resulting `MmCommunication` service to collect MM performance records.
 //!
 //! ## License
 //!
@@ -11,4 +11,5 @@
 //! SPDX-License-Identifier: Apache-2.0
 //!
 pub mod communicator;
+pub mod mm_records;
 pub mod sw_mmi_manager;
