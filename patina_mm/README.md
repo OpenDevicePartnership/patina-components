@@ -34,6 +34,8 @@ Imported from the Patina repository at a stable version.
   coordinates MM execution through a swappable executor abstraction that enables in-depth host-based testing.
 - **`SwMmiManager` component**: Consumes the same configuration, registers the `SwMmiTrigger` service, and optionally
   invokes `PlatformMmControl` before exposing MM interrupt capabilities.
+- **`MmRecordCollector` component (optional)**: Collects MM performance records through `MmCommunication` at
+  Ready to Boot and adds them to the boot performance table.
 - **`PlatformMmControl` service (optional)**: Lets platforms implement platform-specific logic to prepare for MM
   interrupts.
 
@@ -103,6 +105,22 @@ impl ComponentInfo for ExamplePlatform {
     // had dependencies, This would be a component instead.
     add.service(ExamplePlatformMmControl::default());
   }
+}
+```
+
+### Collecting MM Performance Records
+
+On platforms that enable DXE Core performance measurement and provide an MM performance handler, register
+`patina_mm::component::mm_records::MmRecordCollector` alongside `MmCommunicator`. The collector also needs the
+`PerformanceManager` and `EventServices` services. Configure communication buffer ID `1` for the MM performance
+handler.
+
+```rust
+use patina_dxe_core::{Add, Component};
+use patina_mm::component::mm_records::MmRecordCollector;
+
+fn register_mm_performance(mut add: Add<Component>) {
+    add.component(MmRecordCollector::new());
 }
 ```
 
