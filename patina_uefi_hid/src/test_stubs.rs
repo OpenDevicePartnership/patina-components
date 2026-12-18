@@ -70,15 +70,12 @@ pub fn hid_io_stub() -> &'static mut HidIoProtocol {
     unsafe { Box::into_raw(Box::new(protocol)).as_mut().unwrap() }
 }
 
-use patina::component::service::{
-    Service,
-    uefi_services::{
-        event::{Event, MockEventServices},
-        handle::Handle,
-        protocol::MockProtocolServices,
-        timer_event::MockTimerEventServices,
-        tpl::{MockTplServices, PreviousTpl},
-    },
+use patina::component::service::uefi_services::{
+    event::{Event, EventServices, MockEventServicesBackend},
+    handle::Handle,
+    protocol::{MockProtocolServicesBackend, ProtocolServices},
+    timer_event::{MockTimerEventServicesBackend, TimerEventServices},
+    tpl::{MockTplServicesBackend, PreviousTpl, TplServices},
 };
 
 use crate::HidServices;
@@ -93,18 +90,18 @@ pub fn test_handle(value: usize) -> Handle {
     Handle::from_raw(value as efi::Handle).unwrap()
 }
 
-/// Builds a [`HidServices`] backed by leaked mocks.
+/// Builds a [`HidServices`] backed by mock service backends.
 ///
 /// `setup` runs first so its expectations take precedence (mockall matches in FIFO order). Permissive defaults are
 /// then added for event, timer, and TPL operations. Protocol services have no defaults; any unexpected protocol call
 /// panics.
 #[cfg_attr(coverage, coverage(off))]
 pub fn mock_services(
-    setup: impl FnOnce(&mut MockProtocolServices, &mut MockEventServices, &mut MockTimerEventServices),
+    setup: impl FnOnce(&mut MockProtocolServicesBackend, &mut MockEventServicesBackend, &mut MockTimerEventServicesBackend),
 ) -> HidServices {
-    let mut protocols = MockProtocolServices::new();
-    let mut events = MockEventServices::new();
-    let mut timers = MockTimerEventServices::new();
+    let mut protocols = MockProtocolServicesBackend::new();
+    let mut events = MockEventServicesBackend::new();
+    let mut timers = MockTimerEventServicesBackend::new();
     setup(&mut protocols, &mut events, &mut timers);
 
     events.expect_create_event().returning(|_, _| Ok(test_event(0xE0E)));
@@ -117,14 +114,14 @@ pub fn mock_services(
     timers.expect_create_timer_event_no_notify().returning(|| Ok(test_event(0xE3E)));
     timers.expect_set_timer().returning(|_, _| Ok(()));
 
-    let mut tpl = MockTplServices::new();
+    let mut tpl = MockTplServicesBackend::new();
     tpl.expect_raise_tpl().returning(|_| PreviousTpl::from_raw(4));
     tpl.expect_restore_tpl().returning(|_| ());
 
     HidServices {
-        protocols: Service::mock(Box::new(protocols)),
-        events: Service::mock(Box::new(events)),
-        timers: Service::mock(Box::new(timers)),
-        tpl: Service::mock(Box::new(tpl)),
+        protocols: ProtocolServices::mock(protocols),
+        events: EventServices::mock(events),
+        timers: TimerEventServices::mock(timers),
+        tpl: TplServices::mock(tpl),
     }
 }

@@ -22,6 +22,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
+#[cfg(test)]
 use core::ptr::NonNull;
 
 use patina::standard::efi::protocols;
@@ -34,7 +35,10 @@ use hidparser::{
 use patina::{
     component::service::{
         Service,
-        uefi_services::{controller_driver::ControllerStateRef, handle::Handle, tpl::TplServices},
+        uefi_services::{
+            driver_model::controller_driver::ControllerStateRef, event::Event, handle::Handle,
+            protocol::InstalledProtocol, tpl::TplServices,
+        },
     },
     error::EfiError,
     uefi::{boot_services::tpl::Tpl, tpl_mutex::TplMutex},
@@ -161,12 +165,18 @@ impl CursorState {
 pub(crate) struct PointerContext {
     pub(crate) processor: PointerProcessor,
     pub(crate) cursor_state: CursorState,
-    absolute_pointer: Option<NonNull<AbsolutePointerFfi>>,
+    absolute_pointer: Option<InstalledProtocol<AbsolutePointerFfi>>,
+    wait_for_input_event: Option<Event>,
 }
 
 impl PointerContext {
     fn new(processor: PointerProcessor, resolution: AxisResolution) -> Self {
-        Self { processor, cursor_state: CursorState::with_resolution(resolution), absolute_pointer: None }
+        Self {
+            processor,
+            cursor_state: CursorState::with_resolution(resolution),
+            absolute_pointer: None,
+            wait_for_input_event: None,
+        }
     }
 
     fn process_report(&mut self, report: &[u8]) {
@@ -394,7 +404,7 @@ fn button_field_value(field: &VariableField, value: Option<i64>) -> Option<(u32,
 /// Only shared references are formed after publication, and the mutex is released before protocol or event services.
 pub struct PointerHidHandler {
     services: HidServices,
-    pub(crate) state: TplMutex<PointerContext, Service<dyn TplServices>>,
+    pub(crate) state: TplMutex<PointerContext, Service<TplServices>>,
 }
 
 fn with_pointer<R>(
@@ -422,7 +432,7 @@ impl PointerHidHandler {
         input_mode::apply(routing, hid_io, config.touchpad_mode);
 
         let handler = Box::new(Self {
-            state: TplMutex::new(services.tpl, Tpl::NOTIFY, PointerContext::new(processor, resolution)),
+            state: TplMutex::new(services.tpl.clone(), Tpl::NOTIFY, PointerContext::new(processor, resolution)),
             services,
         });
         if let Err(status) = handler.install_protocol_interface(controller_ref) {
@@ -439,12 +449,15 @@ impl PointerHidHandler {
         controller: ControllerStateRef<crate::hid::HidDriver>,
     ) -> Result<(), EfiError> {
         let mode = self.initialize_mode()?;
-        let context = AbsolutePointerFfi::install(self.services, controller, self, mode)?;
+        let installed = AbsolutePointerFfi::install(&self.services, controller, self, mode)?;
         match self.state.checked_lock() {
-            Ok(mut state) => state.absolute_pointer = Some(context),
+            Ok(mut state) => state.absolute_pointer = Some(installed),
             Err(error) => {
-                if let Err(status) = AbsolutePointerFfi::uninstall(self.services, controller.controller(), context) {
+                if let Err((status, _installed)) = AbsolutePointerFfi::uninstall(&self.services, installed) {
                     log::error!("Failed to roll back absolute_pointer after state lock failure: {status:?}");
+                }
+                if let Err(status) = self.uninstall_wait_for_input_event() {
+                    log::error!("Failed to roll back wait_for_input event after state lock failure: {status:?}");
                 }
                 return Err(EfiError::from(error));
             }
@@ -457,13 +470,25 @@ impl PointerHidHandler {
         Ok(AbsolutePointerFfi::initialize_mode(&state.processor, state.cursor_state.resolution))
     }
 
-    fn uninstall_protocol_interface(&self, controller: Handle) -> Result<(), EfiError> {
-        let context = self.state.checked_lock()?.absolute_pointer.take();
-        if let Some(context) = context
-            && let Err(status) = AbsolutePointerFfi::uninstall(self.services, controller, context)
+    fn uninstall_protocol_interface(&self, _controller: Handle) -> Result<(), EfiError> {
+        let installed = self.state.checked_lock()?.absolute_pointer.take();
+        if let Some(installed) = installed
+            && let Err((status, installed)) = AbsolutePointerFfi::uninstall(&self.services, installed)
         {
-            self.state.checked_lock()?.absolute_pointer = Some(context);
+            self.state.checked_lock()?.absolute_pointer = Some(installed);
             return Err(status);
+        }
+        self.uninstall_wait_for_input_event()
+    }
+
+    fn uninstall_wait_for_input_event(&self) -> Result<(), EfiError> {
+        let event = self.state.checked_lock()?.wait_for_input_event.take();
+        if let Some(event) = event
+            && let Err(error) = self.services.events.close_event(event)
+        {
+            log::error!("Failed to close absolute_pointer.wait_for_input event: {:?}", error);
+            self.state.checked_lock()?.wait_for_input_event = Some(event);
+            return Err(EfiError::from(error));
         }
         Ok(())
     }
@@ -509,12 +534,12 @@ mod test {
             let harness = crate::hid_io::test::managed(&source, false, false);
             assert_eq!(harness.start(), efi::Status::SUCCESS);
             let handler = Box::new(PointerHidHandler {
-                services,
                 state: TplMutex::new(
-                    services.tpl,
+                    services.tpl.clone(),
                     Tpl::NOTIFY,
                     PointerContext::new(processor, AxisResolution::default()),
                 ),
+                services,
             });
             let root = NonNull::from(handler.as_ref());
             harness.replace_receivers(alloc::vec![handler]);
@@ -1549,16 +1574,15 @@ mod test {
         let receiver = receiver_for_test(services);
         receiver.receive_report(&[128], &crate::hid_io::MockHidIo::new());
         assert!(receiver.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed);
-        let context =
-            receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer.unwrap();
-        let protocol = context.cast::<protocols::absolute_pointer::Protocol>().as_ptr();
+        let protocol = {
+            let state = receiver.state.checked_lock().expect("test state lock must be available");
+            let installed = state.absolute_pointer.as_ref().unwrap();
+            core::ptr::from_ref(installed.interface()).cast::<protocols::absolute_pointer::Protocol>().cast_mut()
+        };
         // SAFETY: the installed protocol is the first field of the live, ControllerDriver-owned context.
         assert_eq!(unsafe { ((*protocol).reset)(protocol, false) }, efi::Status::SUCCESS);
         assert!(!receiver.state.checked_lock().expect("test state lock must be available").cursor_state.state_changed);
-        assert_eq!(
-            receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer,
-            Some(context)
-        );
+        assert!(receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer.is_some());
         receiver.receive_report(&[0], &crate::hid_io::MockHidIo::new());
         assert_eq!(
             receiver
@@ -1612,10 +1636,7 @@ mod test {
             protocols.expect_install_interface().returning(|_, _, _| {
                 Err(patina::component::service::uefi_services::protocol::ProtocolError::AccessDenied)
             });
-            protocols
-                .expect_uninstall_interface()
-                .times(1)
-                .returning(|_, _, _| Err(patina::component::service::uefi_services::protocol::ProtocolError::NotFound));
+            protocols.expect_uninstall_interface().never();
             events.expect_close_event().returning_st(move |_| {
                 counted.set(counted.get() + 1);
                 if counted.get() == 1 {
@@ -1648,7 +1669,7 @@ mod test {
         let failure = failed.clone();
         let services = crate::test_stubs::mock_services(|protocols, events, timers| {
             protocols.expect_install_interface().returning(|handle, _, _| Ok(handle.unwrap()));
-            protocols.expect_uninstall_interface().returning(|_, _, _| Ok(()));
+            protocols.expect_uninstall_interface().times(1).returning(|_, _, _| Ok(()));
             timers.expect_create_timer_event_no_notify().never();
             events.expect_close_event().returning_st(move |_| {
                 if !failure.replace(true) {
@@ -1661,8 +1682,12 @@ mod test {
         let receiver = receiver_for_test(services);
         assert_eq!(receiver.harness.stop(), efi::Status::INVALID_PARAMETER);
         assert_eq!(receiver.harness.driver.controllers(), alloc::vec![crate::test_stubs::test_handle(2)]);
-        assert!(receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer.is_some());
+        assert!(receiver.state.checked_lock().expect("test state lock must be available").absolute_pointer.is_none());
+        assert!(
+            receiver.state.checked_lock().expect("test state lock must be available").wait_for_input_event.is_some()
+        );
         assert_eq!(receiver.harness.stop(), efi::Status::SUCCESS);
+        assert!(receiver.harness.driver.controllers().is_empty());
     }
 
     // --- CursorState handler tests ---

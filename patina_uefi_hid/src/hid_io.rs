@@ -48,8 +48,8 @@ use patina::{
     component::service::{
         Service,
         uefi_services::{
-            controller_driver::ControllerStateRef,
-            event::{Event, EventServicesExt, Tpl as ServiceTpl},
+            driver_model::controller_driver::ControllerStateRef,
+            event::{Event, Tpl as ServiceTpl},
             handle::Handle,
             tpl::TplServices,
         },
@@ -101,7 +101,7 @@ pub(crate) trait HidIo {
 /// are registered. Because the report callback can preempt the drain event at a higher TPL, only shared
 /// references are ever formed once the queue is published; all mutation goes through interior mutability.
 struct ReportQueue {
-    state: TplMutex<ReportQueueState, Service<dyn TplServices>>,
+    state: TplMutex<ReportQueueState, Service<TplServices>>,
     /// Services used for signaling the drain event.
     services: HidServices,
     controller: ControllerStateRef<crate::hid::HidDriver>,
@@ -122,7 +122,7 @@ struct ReportQueueState {
 impl ReportQueue {
     fn new(services: HidServices, controller: ControllerStateRef<crate::hid::HidDriver>) -> Self {
         Self {
-            state: TplMutex::new(services.tpl, Tpl::NOTIFY, ReportQueueState::default()),
+            state: TplMutex::new(services.tpl.clone(), Tpl::NOTIFY, ReportQueueState::default()),
             services,
             controller,
             receivers: Vec::new(),
@@ -266,7 +266,7 @@ impl UefiHidIo {
         hid_io: &HidIoProtocol,
         receiver_factories: Vec<ReceiverFactory>,
     ) -> Result<Self, EfiError> {
-        let report_queue = ManuallyDrop::new(Box::new(ReportQueue::new(services, controller)));
+        let report_queue = ManuallyDrop::new(Box::new(ReportQueue::new(services.clone(), controller)));
         let mut device = Self { report_queue };
         let initialize = (|| {
             let descriptor = hid_io.get_report_descriptor()?;
@@ -1103,7 +1103,9 @@ pub(crate) mod test {
 
     pub(crate) struct ManagedHarness {
         pub(crate) driver:
-            patina::component::service::uefi_services::controller_driver::ControllerDriverRef<crate::hid::HidDriver>,
+            patina::component::service::uefi_services::driver_model::controller_driver::ControllerDriverRef<
+                crate::hid::HidDriver,
+            >,
         pub(crate) binding: alloc::rc::Rc<core::cell::Cell<*mut Binding>>,
         pointer: alloc::rc::Rc<core::cell::Cell<*mut efi::protocols::absolute_pointer::Protocol>>,
         drain_event: alloc::rc::Rc<core::cell::RefCell<Option<Notify>>>,
@@ -1164,9 +1166,9 @@ pub(crate) mod test {
         fail_event_close: bool,
         fail_pointer_install: bool,
         configure: impl FnOnce(
-            &mut patina::component::service::uefi_services::protocol::MockProtocolServices,
-            &mut patina::component::service::uefi_services::event::MockEventServices,
-            &mut patina::component::service::uefi_services::timer_event::MockTimerEventServices,
+            &mut patina::component::service::uefi_services::protocol::MockProtocolServicesBackend,
+            &mut patina::component::service::uefi_services::event::MockEventServicesBackend,
+            &mut patina::component::service::uefi_services::timer_event::MockTimerEventServicesBackend,
         ),
     ) -> ManagedHarness {
         use alloc::rc::Rc;
@@ -1283,12 +1285,13 @@ pub(crate) mod test {
                 Ok(())
             });
         });
-        let driver = patina::component::service::uefi_services::controller_driver::install_controller_driver(
-            services.protocols,
-            services.tpl,
-            crate::hid::HidDriver::new(services),
-        )
-        .unwrap();
+        let driver =
+            patina::component::service::uefi_services::driver_model::controller_driver::install_controller_driver(
+                services.protocols.clone(),
+                services.tpl.clone(),
+                crate::hid::HidDriver::new(services),
+            )
+            .unwrap();
         ManagedHarness { driver, binding, pointer, drain_event, wait, closes, reenter, dispatch, signals, on_signal }
     }
 
