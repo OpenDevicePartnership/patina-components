@@ -34,8 +34,8 @@ use patina::{
         service::{
             Service,
             uefi_services::{
-                controller_driver::install_controller_driver, event::EventServices, protocol::ProtocolServices,
-                timer_event::TimerEventServices, tpl::TplServices,
+                driver_model::controller_driver::install_controller_driver, event::EventServices,
+                protocol::ProtocolServices, timer_event::TimerEventServices, tpl::TplServices,
             },
         },
     },
@@ -53,12 +53,12 @@ use patina::uefi::runtime_services::StandardRuntimeServices;
 pub(crate) static RUNTIME_SERVICES: AtomicPtr<efi::RuntimeServices> = AtomicPtr::new(core::ptr::null_mut());
 
 /// The set of UEFI services used by the HID driver and its keyboard and pointer handlers.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct HidServices {
-    pub(crate) protocols: Service<dyn ProtocolServices>,
-    pub(crate) events: Service<dyn EventServices>,
-    pub(crate) timers: Service<dyn TimerEventServices>,
-    pub(crate) tpl: Service<dyn TplServices>,
+    pub(crate) protocols: Service<ProtocolServices>,
+    pub(crate) events: Service<EventServices>,
+    pub(crate) timers: Service<TimerEventServices>,
+    pub(crate) tpl: Service<TplServices>,
 }
 
 /// Configuration for [`UefiHidComponent`].
@@ -118,10 +118,10 @@ impl UefiHidComponent {
     fn entry_point(
         self,
         config: Config<UefiHidConfig>,
-        protocols: Service<dyn ProtocolServices>,
-        events: Service<dyn EventServices>,
-        timers: Service<dyn TimerEventServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        events: Service<EventServices>,
+        timers: Service<TimerEventServices>,
+        tpl: Service<TplServices>,
         #[cfg(feature = "ctrl-alt-del")] runtime_services: StandardRuntimeServices,
     ) -> Result<()> {
         #[cfg(feature = "ctrl-alt-del")]
@@ -135,7 +135,11 @@ impl UefiHidComponent {
 /// Separated from the component entry point to allow testing with mock services.
 fn install_hid_driver_binding(services: HidServices, config: UefiHidConfig) -> Result<()> {
     config.validate()?;
-    install_controller_driver(services.protocols, services.tpl, hid::HidDriver::with_config(services, config))?;
+    install_controller_driver(
+        services.protocols.clone(),
+        services.tpl.clone(),
+        hid::HidDriver::with_config(services, config),
+    )?;
     Ok(())
 }
 

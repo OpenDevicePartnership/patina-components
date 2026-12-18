@@ -10,20 +10,21 @@
 //!
 
 use alloc::boxed::Box;
-use core::ptr::NonNull;
 
-use patina::standard::efi::{self, protocols};
-
-use patina::component::service::uefi_services::{
-    event::{Event, EventServicesExt, Tpl},
-    handle::Handle,
-    protocol::ProtocolPtr,
+use patina::{
+    BinaryGuid,
+    component::service::uefi_services::{
+        driver_model::controller_driver::ControllerStateRef,
+        event::{Event, Tpl},
+        protocol::InstalledProtocol,
+    },
+    error::EfiError,
+    protocol::ProtocolInterface,
+    standard::efi::{self, protocols},
 };
 
 use super::{KeyboardHidHandler, with_keyboard};
 use crate::HidServices;
-use patina::component::service::uefi_services::controller_driver::ControllerStateRef;
-use patina::error::EfiError;
 
 /// FFI context for SimpleTextInput protocol.
 ///
@@ -39,76 +40,71 @@ pub(crate) struct SimpleTextInFfi {
     pub(crate) controller_ref: ControllerStateRef<crate::hid::HidDriver>,
 }
 
+// SAFETY: `simple_text_in` is the first field of `#[repr(C)] SimpleTextInFfi`, so a pointer to
+// `SimpleTextInFfi` is a valid pointer to `protocols::simple_text_input::Protocol`.
+unsafe impl ProtocolInterface for SimpleTextInFfi {
+    const PROTOCOL_GUID: BinaryGuid = BinaryGuid(protocols::simple_text_input::PROTOCOL_GUID);
+}
+
 impl SimpleTextInFfi {
-    /// Installs the simple text in protocol. Returns the installed context pointer, which must be passed to
-    /// [`Self::uninstall`].
+    /// Installs the simple text in protocol. Returns the owned installation token, which must be passed to
+    /// [`Self::uninstall`]. The wait event is recorded in the handler's state for independent cleanup.
     pub(crate) fn install(
-        services: HidServices,
+        services: &HidServices,
         controller_ref: ControllerStateRef<crate::hid::HidDriver>,
         handler: &KeyboardHidHandler,
-    ) -> Result<NonNull<Self>, EfiError> {
+    ) -> Result<InstalledProtocol<Self>, EfiError> {
+        let callback_services = services.clone();
         let wait_for_key_event = services.events.on_wait_event(Tpl::Notify, move |event| {
-            Self::signal_if_key_available(services, controller_ref, event);
+            Self::signal_if_key_available(&callback_services, controller_ref, event);
         })?;
+        match handler.state.checked_lock() {
+            Ok(mut state) => state.wait_for_key_event = Some(wait_for_key_event),
+            Err(error) => {
+                if let Err(cleanup_error) = services.events.close_event(wait_for_key_event) {
+                    log::error!("Failed to roll back wait_for_key after state lock failure: {cleanup_error:?}");
+                }
+                return Err(EfiError::from(error));
+            }
+        }
 
-        let ctx = NonNull::new(Box::into_raw(Box::new(SimpleTextInFfi {
+        let context = Box::new(SimpleTextInFfi {
             simple_text_in: protocols::simple_text_input::Protocol {
                 reset: Self::simple_text_in_reset,
                 read_key_stroke: Self::simple_text_in_read_key_stroke,
                 wait_for_key: wait_for_key_event.as_raw(),
             },
-            services,
+            services: services.clone(),
             controller_ref,
-        })))
-        .expect("Box pointers are non-null");
+        });
 
-        let interface = ProtocolPtr::from_raw(ctx.as_ptr().cast()).expect("NonNull pointers are non-null");
-        match services.protocols.install_interface(
-            Some(controller_ref.controller()),
-            protocols::simple_text_input::PROTOCOL_GUID.into(),
-            interface,
-        ) {
-            Ok(_) => Ok(ctx),
+        match services.protocols.install_protocol_owned(Some(controller_ref.controller()), context) {
+            Ok(installed) => Ok(installed),
             Err(error) => {
-                if let Err(error) = services.events.close_event(wait_for_key_event) {
-                    log::error!("Failed to close wait_for_key after install failure: {:?}", error);
-                    handler.state.checked_lock()?.simple_text_in = Some(ctx);
-                } else {
-                    // SAFETY: ctx was not published and its event is closed.
-                    drop(unsafe { Box::from_raw(ctx.as_ptr()) });
+                if let Err(cleanup_error) = handler.uninstall_simple_text_in_event() {
+                    log::error!("Failed to close wait_for_key after install failure: {cleanup_error:?}");
                 }
                 Err(EfiError::from(error))
             }
         }
     }
 
-    /// Uninstalls the simple text in protocol and frees the context created by [`Self::install`].
-    pub(crate) fn uninstall(services: HidServices, controller: Handle, ctx: NonNull<Self>) -> Result<(), EfiError> {
-        let interface = ProtocolPtr::from_raw(ctx.as_ptr().cast()).expect("NonNull pointers are non-null");
-        if let Err(error) = services.protocols.uninstall_interface(
-            controller,
-            protocols::simple_text_input::PROTOCOL_GUID.into(),
-            interface,
-        ) && error != patina::component::service::uefi_services::protocol::ProtocolError::NotFound
-        {
-            log::error!("Failed to uninstall simple_text_in interface: {:?}", error);
-            // The protocol is still installed, so the context stays allocated for retry.
-            return Err(EfiError::from(error));
+    /// Uninstalls the simple text in protocol and frees its context. The handler closes its wait event separately.
+    pub(crate) fn uninstall(
+        services: &HidServices,
+        installed: InstalledProtocol<Self>,
+    ) -> Result<(), (EfiError, InstalledProtocol<Self>)> {
+        match services.protocols.uninstall_protocol(installed) {
+            Ok(context) => {
+                drop(context);
+                Ok(())
+            }
+            Err((error, installed)) => {
+                log::error!("Failed to uninstall simple_text_in interface: {:?}", error);
+                // The protocol is still installed, so the token stays allocated for retry.
+                Err((EfiError::from(error), installed))
+            }
         }
-
-        // SAFETY: ctx remains allocated until its event is closed.
-        let context = unsafe { ctx.as_ref() };
-        if let Some(event) = Event::from_raw(context.simple_text_in.wait_for_key)
-            && let Err(error) = services.events.close_event(event)
-        {
-            log::error!("Failed to close simple_text_in.wait_for_key event: {:?}", error);
-            // Retain the context's event handle for retry.
-            return Err(EfiError::from(error));
-        }
-
-        // SAFETY: the protocol is uninstalled and its event is closed, so no shared accesses remain.
-        drop(unsafe { Box::from_raw(ctx.as_ptr()) });
-        Ok(())
     }
 
     // Resets the keyboard state — part of the simple_text_in protocol interface.
@@ -187,7 +183,7 @@ impl SimpleTextInFfi {
     ///
     /// This is the notify logic for the wait_for_key event.
     fn signal_if_key_available(
-        services: HidServices,
+        services: &HidServices,
         controller: ControllerStateRef<crate::hid::HidDriver>,
         event: Event,
     ) {
@@ -251,17 +247,25 @@ pub(crate) mod test {
         }
     }
 
-    pub(crate) fn leaked_context(services: HidServices, handler: &TestKeyboard) -> NonNull<SimpleTextInFfi> {
-        NonNull::new(Box::into_raw(Box::new(SimpleTextInFfi {
-            simple_text_in: protocols::simple_text_input::Protocol {
-                reset: SimpleTextInFfi::simple_text_in_reset,
-                read_key_stroke: SimpleTextInFfi::simple_text_in_read_key_stroke,
-                wait_for_key: test_event(0x42).as_raw(),
-            },
-            services,
-            controller_ref: handler.controller_ref(),
-        })))
-        .expect("Box pointers are non-null")
+    pub(crate) fn installed_context(
+        services: &HidServices,
+        handler: &TestKeyboard,
+    ) -> InstalledProtocol<SimpleTextInFfi> {
+        services
+            .protocols
+            .install_protocol_owned(
+                Some(test_handle(0x2)),
+                Box::new(SimpleTextInFfi {
+                    simple_text_in: protocols::simple_text_input::Protocol {
+                        reset: SimpleTextInFfi::simple_text_in_reset,
+                        read_key_stroke: SimpleTextInFfi::simple_text_in_read_key_stroke,
+                        wait_for_key: test_event(0x42).as_raw(),
+                    },
+                    services: services.clone(),
+                    controller_ref: handler.controller_ref(),
+                }),
+            )
+            .unwrap()
     }
 
     // --- install/uninstall ---
@@ -288,9 +292,9 @@ pub(crate) mod test {
             protocols.expect_uninstall_interface().returning(|_, _, _| Ok(()));
             timers.expect_create_timer_event_no_notify().never();
         });
-        let handler = TestKeyboard::new(services);
+        let handler = TestKeyboard::new(services.clone());
         handler.set_layout(Some(crate::keyboard::layout::get_default_keyboard_layout()));
-        let ctx = SimpleTextInFfi::install(services, handler.controller_ref(), &handler).unwrap();
+        let installed = SimpleTextInFfi::install(&services, handler.controller_ref(), &handler).unwrap();
         let mut notify = callback.borrow_mut().take().unwrap();
         notify(test_event(0x42));
         assert_eq!(signals.get(), 0);
@@ -306,19 +310,23 @@ pub(crate) mod test {
         notify(test_event(0x42));
         assert_eq!(signals.get(), 1);
         drop(notify);
-        SimpleTextInFfi::uninstall(services, test_handle(0x2), ctx).unwrap();
+        SimpleTextInFfi::uninstall(&services, installed).unwrap();
     }
 
     #[test]
     fn install_returns_protocol_error_even_when_close_fails() {
         let services = mock_services(|protocols, events, _| {
             protocols.expect_install_interface().returning(|_, _, _| Err(ProtocolError::AccessDenied));
-            protocols.expect_uninstall_interface().returning(|_, _, _| Err(ProtocolError::NotFound));
+            protocols.expect_uninstall_interface().never();
             events.expect_close_event().returning(|_| Err(EventError::InvalidParameter));
             events.expect_signal_event().never();
         });
-        let handler = TestKeyboard::new(services);
-        assert_eq!(SimpleTextInFfi::install(services, handler.controller_ref(), &handler), Err(EfiError::AccessDenied));
+        let handler = TestKeyboard::new(services.clone());
+        assert_eq!(
+            SimpleTextInFfi::install(&services, handler.controller_ref(), &handler).err(),
+            Some(EfiError::AccessDenied)
+        );
+        assert!(handler.state.checked_lock().expect("test state lock must be available").wait_for_key_event.is_some());
     }
 
     #[test]
@@ -337,13 +345,13 @@ pub(crate) mod test {
                 assert_eq!(ctx.simple_text_in.wait_for_key, test_event(0x42).as_raw());
                 Ok(test_handle(0x2))
             });
+            protocols.expect_uninstall_interface().returning(|_, _, _| Ok(()));
         });
 
-        let handler = TestKeyboard::new(services);
-        let ctx = SimpleTextInFfi::install(services, handler.controller_ref(), &handler).unwrap();
+        let handler = TestKeyboard::new(services.clone());
+        let installed = SimpleTextInFfi::install(&services, handler.controller_ref(), &handler).unwrap();
 
-        // SAFETY: Reclaiming the Box leaked by install.
-        drop(unsafe { Box::from_raw(ctx.as_ptr()) });
+        SimpleTextInFfi::uninstall(&services, installed).unwrap();
     }
 
     #[test]
@@ -353,8 +361,8 @@ pub(crate) mod test {
             protocols.expect_install_interface().never();
         });
 
-        let handler = TestKeyboard::new(services);
-        let result = SimpleTextInFfi::install(services, handler.controller_ref(), &handler);
+        let handler = TestKeyboard::new(services.clone());
+        let result = SimpleTextInFfi::install(&services, handler.controller_ref(), &handler);
         assert_eq!(result.err(), Some(EfiError::Unsupported));
     }
 
@@ -369,64 +377,71 @@ pub(crate) mod test {
             });
         });
 
-        let handler = TestKeyboard::new(services);
-        let result = SimpleTextInFfi::install(services, handler.controller_ref(), &handler);
+        let handler = TestKeyboard::new(services.clone());
+        let result = SimpleTextInFfi::install(&services, handler.controller_ref(), &handler);
         assert_eq!(result.err(), Some(EfiError::AccessDenied));
         assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn uninstall_succeeds() {
-        static CLOSED: AtomicUsize = AtomicUsize::new(0);
         let services = mock_services(|protocols, events, _| {
+            protocols.expect_install_interface().returning(|handle, _, _| Ok(handle.unwrap()));
             protocols.expect_uninstall_interface().returning(|handle, guid, _| {
                 assert_eq!(handle, test_handle(0x2));
                 assert_eq!(guid, protocols::simple_text_input::PROTOCOL_GUID);
                 Ok(())
             });
-            events.expect_close_event().returning(|event| {
-                assert_eq!(event, test_event(0x42));
-                CLOSED.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            });
+            events.expect_close_event().never();
         });
 
-        let handler = TestKeyboard::new(services);
-        let ctx = leaked_context(services, &handler);
-        assert_eq!(SimpleTextInFfi::uninstall(services, test_handle(0x2), ctx), Ok(()));
-        assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+        let handler = TestKeyboard::new(services.clone());
+        let installed = installed_context(&services, &handler);
+        assert!(SimpleTextInFfi::uninstall(&services, installed).is_ok());
     }
 
     #[test]
     fn uninstall_failure_keeps_context() {
+        let fail = Rc::new(Cell::new(true));
+        let failure = fail.clone();
         let services = mock_services(|protocols, _, _| {
-            protocols.expect_uninstall_interface().returning(|_, _, _| Err(ProtocolError::AccessDenied));
+            protocols.expect_install_interface().returning(|handle, _, _| Ok(handle.unwrap()));
+            protocols
+                .expect_uninstall_interface()
+                .returning_st(move |_, _, _| if failure.get() { Err(ProtocolError::AccessDenied) } else { Ok(()) });
         });
 
-        let handler = TestKeyboard::new(services);
-        let ctx = leaked_context(services, &handler);
+        let handler = TestKeyboard::new(services.clone());
+        let installed = installed_context(&services, &handler);
 
-        let result = SimpleTextInFfi::uninstall(services, test_handle(0x2), ctx);
-        assert_eq!(result, Err(EfiError::AccessDenied));
+        let (error, installed) = SimpleTextInFfi::uninstall(&services, installed).unwrap_err();
+        assert_eq!(error, EfiError::AccessDenied);
+        assert_eq!(installed.interface().controller_ref.controller(), handler.controller_ref().controller());
 
-        // SAFETY: ctx points to the still-live leaked context (uninstall failed).
-        assert_eq!(unsafe { ctx.as_ref() }.controller_ref.controller(), handler.controller_ref().controller());
-
-        // SAFETY: Reclaiming the leaked context Box for cleanup.
-        drop(unsafe { Box::from_raw(ctx.as_ptr()) });
+        fail.set(false);
+        assert!(SimpleTextInFfi::uninstall(&services, installed).is_ok());
     }
 
     #[test]
     fn uninstall_returns_error_on_close_event_failure() {
         let services = mock_services(|protocols, events, _| {
-            protocols.expect_uninstall_interface().returning(|_, _, _| Ok(()));
+            protocols.expect_install_interface().returning(|handle, _, _| Ok(handle.unwrap()));
+            protocols.expect_uninstall_interface().times(1).returning(|_, _, _| Ok(()));
             events.expect_close_event().returning(|_| Err(EfiError::InvalidParameter.into()));
         });
 
-        let handler = TestKeyboard::new(services);
-        let ctx = leaked_context(services, &handler);
-        let result = SimpleTextInFfi::uninstall(services, test_handle(0x2), ctx);
+        let handler = TestKeyboard::new(services.clone());
+        let installed = installed_context(&services, &handler);
+        {
+            let mut state = handler.state.checked_lock().expect("test state lock must be available");
+            state.simple_text_in = Some(installed);
+            state.wait_for_key_event = Some(test_event(0x42));
+        }
+
+        let result = handler.uninstall_protocol_interfaces(test_handle(0x2));
         assert_eq!(result, Err(EfiError::InvalidParameter));
+        assert!(handler.state.checked_lock().expect("test state lock must be available").simple_text_in.is_none());
+        assert!(handler.state.checked_lock().expect("test state lock must be available").wait_for_key_event.is_some());
     }
 
     // --- FFI callbacks ---
@@ -440,7 +455,7 @@ pub(crate) mod test {
     #[test]
     fn reset_returns_device_error_when_keyboard_unavailable() {
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
         handler.begin_shutdown();
         let mut ctx = SimpleTextInFfi {
             simple_text_in: protocols::simple_text_input::Protocol {
@@ -458,7 +473,7 @@ pub(crate) mod test {
     #[test]
     fn read_key_stroke_returns_not_ready_on_empty_queue() {
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
         let mut ctx = test_context(boot_services, &handler);
         let mut key = protocols::simple_text_input::InputKey::default();
         let status = SimpleTextInFfi::simple_text_in_read_key_stroke(&mut ctx.simple_text_in as *mut _, &mut key);
@@ -474,7 +489,7 @@ pub(crate) mod test {
     #[test]
     fn reset_succeeds_with_valid_handler() {
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
         let mut ctx = test_context(boot_services, &handler);
         let status = SimpleTextInFfi::simple_text_in_reset(&mut ctx.simple_text_in as *mut _, false.into());
         assert_eq!(status, efi::Status::SUCCESS);
@@ -485,7 +500,7 @@ pub(crate) mod test {
         use hidparser::report_data_types::Usage;
 
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
 
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
@@ -504,7 +519,7 @@ pub(crate) mod test {
     #[test]
     fn read_key_stroke_returns_device_error_when_keyboard_unavailable() {
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
         handler.begin_shutdown();
         let mut ctx = SimpleTextInFfi {
             simple_text_in: protocols::simple_text_input::Protocol {
@@ -525,7 +540,7 @@ pub(crate) mod test {
         use hidparser::report_data_types::Usage;
 
         let boot_services = mock_boot_services();
-        let handler = TestKeyboard::new(boot_services);
+        let handler = TestKeyboard::new(boot_services.clone());
 
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
@@ -565,7 +580,7 @@ pub(crate) mod test {
 
         static SIGNALS: AtomicUsize = AtomicUsize::new(0);
         let services = counting_signal_services(&SIGNALS);
-        let handler = TestKeyboard::new(services);
+        let handler = TestKeyboard::new(services.clone());
 
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
@@ -575,7 +590,7 @@ pub(crate) mod test {
         }
 
         let ctx = test_context(services, &handler);
-        SimpleTextInFfi::signal_if_key_available(ctx.services, ctx.controller_ref, test_event(0x1234));
+        SimpleTextInFfi::signal_if_key_available(&ctx.services, ctx.controller_ref, test_event(0x1234));
         assert_eq!(SIGNALS.load(Ordering::SeqCst), 1);
     }
 
@@ -583,9 +598,9 @@ pub(crate) mod test {
     fn signal_if_key_available_does_not_signal_on_empty_queue() {
         static SIGNALS: AtomicUsize = AtomicUsize::new(0);
         let services = counting_signal_services(&SIGNALS);
-        let handler = TestKeyboard::new(services);
+        let handler = TestKeyboard::new(services.clone());
         let ctx = test_context(services, &handler);
-        SimpleTextInFfi::signal_if_key_available(ctx.services, ctx.controller_ref, test_event(0x1234));
+        SimpleTextInFfi::signal_if_key_available(&ctx.services, ctx.controller_ref, test_event(0x1234));
         assert_eq!(SIGNALS.load(Ordering::SeqCst), 0);
     }
 
@@ -595,7 +610,7 @@ pub(crate) mod test {
 
         static SIGNALS: AtomicUsize = AtomicUsize::new(0);
         let services = counting_signal_services(&SIGNALS);
-        let handler = TestKeyboard::new(services);
+        let handler = TestKeyboard::new(services.clone());
 
         {
             let mut state = handler.state.checked_lock().expect("test state lock must be available");
@@ -613,7 +628,7 @@ pub(crate) mod test {
         }
 
         let ctx = test_context(services, &handler);
-        SimpleTextInFfi::signal_if_key_available(ctx.services, ctx.controller_ref, test_event(0x1234));
+        SimpleTextInFfi::signal_if_key_available(&ctx.services, ctx.controller_ref, test_event(0x1234));
         assert_eq!(SIGNALS.load(Ordering::SeqCst), 1);
     }
 }
