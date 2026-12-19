@@ -1,6 +1,6 @@
 [package]
 name = "patina_adv_logger"
-version = "0.0.0"
+version = "24.7.3"
 rust-version = "1.95"
 repository.workspace = true
 license.workspace = true
@@ -21,15 +21,15 @@ required-features = ["std"]
 [dependencies]
 clap = { version = "4.6.1", features = ["derive"], optional = true }
 log = { version = "0.4", default-features = false }
-patina = { version = "24.7.2", features = ["alloc"] }
-patina_test = "24.7.2"
+patina = { version = ">=24, <25", features = ["alloc"] }
+patina_test = ">=24, <25"
 spin = "0.12"
 zerocopy = "0.8"
 zerocopy-derive = "0.8"
 
 [dev-dependencies]
-patina = { version = "24.7.2", features = ["mockall"] }
-patina_dxe_core = "24.7.2"
+patina = { version = ">=24, <25", features = ["mockall"] }
+patina_dxe_core = ">=24, <25"
 serial_test = "4"
 
 [features]
