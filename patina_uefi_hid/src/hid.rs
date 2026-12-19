@@ -8,7 +8,9 @@
 //!
 use alloc::{boxed::Box, vec::Vec};
 use patina::component::service::uefi_services::{
-    controller_driver::{ControllerDriver, ControllerStateRef, StartContext, StopContext, SupportedContext},
+    driver_model::controller_driver::{
+        ControllerDriver, ControllerStateRef, StartContext, StopContext, SupportedContext,
+    },
     protocol::ProtocolError,
 };
 
@@ -37,15 +39,17 @@ impl HidDriver {
     }
 
     fn new_receiver_factories(&self, controller: ControllerStateRef<Self>) -> Vec<ReceiverFactory> {
-        let services = self.services;
+        let pointer_services = self.services.clone();
+        let keyboard_services = self.services.clone();
         let config = self.config;
         alloc::vec![
             Box::new(move |handle, hid_io, routing| {
-                Ok(PointerHidHandler::new(services, handle, hid_io, routing, controller, &config)?
+                Ok(PointerHidHandler::new(pointer_services, handle, hid_io, routing, controller, &config)?
                     as Box<dyn HidReportReceiver>)
             }),
             Box::new(move |handle, _hid_io, routing| {
-                Ok(KeyboardHidHandler::new(services, handle, routing, controller)? as Box<dyn HidReportReceiver>)
+                Ok(KeyboardHidHandler::new(keyboard_services, handle, routing, controller)?
+                    as Box<dyn HidReportReceiver>)
             }),
         ]
     }
@@ -66,7 +70,7 @@ impl ControllerDriver for HidDriver {
 
     fn start(&self, context: &StartContext<'_, Self>) -> Result<Self::State, ProtocolError> {
         UefiHidIo::new(
-            self.services,
+            self.services.clone(),
             context.state_ref(),
             context.protocol(),
             self.new_receiver_factories(context.state_ref()),

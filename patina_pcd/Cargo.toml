@@ -15,14 +15,14 @@ workspace = true
 
 [dependencies]
 mockall = { version = "0.15.0", optional = true }
-patina = { version = ">=24, <25", features = ["alloc"] }
+patina = { version = ">=25, <26", features = ["alloc"] }
 
 [dev-dependencies]
 log = { version = "0.4", default-features = false }
 mockall = "0.15.0"
-patina = { version = ">=24, <25", features = ["mockall"] }
-patina_dxe_core = ">=24, <25"
-patina_ffs_extractors = ">=24, <25"
+patina = { version = ">=25, <26", features = ["mockall"] }
+patina_dxe_core = ">=25, <26"
+patina_ffs_extractors = ">=25, <26"
 
 [features]
 mockall = ["dep:mockall", "std"]

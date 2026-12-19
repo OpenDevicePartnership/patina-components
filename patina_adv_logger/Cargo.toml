@@ -21,15 +21,15 @@ required-features = ["std"]
 [dependencies]
 clap = { version = "4.6.1", features = ["derive"], optional = true }
 log = { version = "0.4", default-features = false }
-patina = { version = ">=24, <25", features = ["alloc"] }
-patina_test = ">=24, <25"
+patina = { version = ">=25, <26", features = ["alloc"] }
+patina_test = ">=25, <26"
 spin = "0.12"
 zerocopy = "0.8"
 zerocopy-derive = "0.8"
 
 [dev-dependencies]
-patina = { version = ">=24, <25", features = ["mockall"] }
-patina_dxe_core = ">=24, <25"
+patina = { version = ">=25, <26", features = ["mockall"] }
+patina_dxe_core = ">=25, <26"
 serial_test = "4"
 
 [features]

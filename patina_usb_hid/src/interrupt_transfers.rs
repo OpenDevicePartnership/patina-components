@@ -193,7 +193,7 @@ mod test {
         Service,
         uefi_services::{
             event::Event,
-            timer_event::{MockTimerEventServices, TimerEventServices},
+            timer_event::{MockTimerEventServicesBackend, TimerEventServices},
         },
     };
 
@@ -477,8 +477,8 @@ mod test {
     }
 
     /// Builds timer services that record each `set_timer` call into `calls`.
-    fn recording_timer_services(calls: &'static AtomicUsize) -> Service<dyn TimerEventServices> {
-        let mut mock = MockTimerEventServices::new();
+    fn recording_timer_services(calls: &'static AtomicUsize) -> Service<TimerEventServices> {
+        let mut mock = MockTimerEventServicesBackend::new();
         mock.expect_set_timer()
             .withf(|event, timer_type| *event == sentinel_event() && *timer_type == TimerType::Relative(RECOVERY_DELAY))
             .returning(move |_, _| {
@@ -486,10 +486,10 @@ mod test {
                 Ok(())
             });
         mock.expect_set_timer().withf(|_, timer_type| *timer_type == TimerType::Cancel).returning(|_, _| Ok(()));
-        Service::mock(Box::new(mock))
+        TimerEventServices::mock(mock)
     }
 
-    fn make_device_with_timer(usb_io: &MockUsbIo, timer_services: Service<dyn TimerEventServices>) -> TestDevice<'_> {
+    fn make_device_with_timer(usb_io: &MockUsbIo, timer_services: Service<TimerEventServices>) -> TestDevice<'_> {
         let device = make_device(usb_io);
         device.configure_state(|context| {
             context.services.timers = timer_services;

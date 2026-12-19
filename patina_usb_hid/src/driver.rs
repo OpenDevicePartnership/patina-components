@@ -12,10 +12,10 @@ use patina::{
     component::service::{
         Service,
         uefi_services::{
-            controller_driver::{ControllerDriver, StartContext, StopContext, SupportedContext},
+            driver_model::controller_driver::{ControllerDriver, StartContext, StopContext, SupportedContext},
             event::EventServices,
-            protocol::{ProtocolError, ProtocolServices, ProtocolServicesExt},
-            timer_event::{TimerEventServices, TimerEventServicesExt, Tpl},
+            protocol::{ProtocolError, ProtocolServices},
+            timer_event::{TimerEventServices, Tpl},
             tpl::TplServices,
         },
     },
@@ -34,15 +34,15 @@ pub use crate::device::UsbHidControllerState;
 
 pub struct UsbHidDriver {
     services: UsbHidServices,
-    tpl: Service<dyn TplServices>,
+    tpl: Service<TplServices>,
 }
 
 impl UsbHidDriver {
     pub fn new(
-        protocols: Service<dyn ProtocolServices>,
-        events: Service<dyn EventServices>,
-        timers: Service<dyn TimerEventServices>,
-        tpl: Service<dyn TplServices>,
+        protocols: Service<ProtocolServices>,
+        events: Service<EventServices>,
+        timers: Service<TimerEventServices>,
+        tpl: Service<TplServices>,
     ) -> Self {
         Self { services: UsbHidServices { protocols, events, timers }, tpl }
     }
@@ -81,9 +81,9 @@ impl ControllerDriver for UsbHidDriver {
         let controller = context.state_ref();
         let state = UsbHidControllerState {
             descriptors,
-            services: self.services,
+            services: self.services.clone(),
             mutable: TplMutex::new(
-                self.tpl,
+                self.tpl.clone(),
                 patina::uefi::boot_services::tpl::Tpl::NOTIFY,
                 UsbHidMutableState::default(),
             ),
@@ -151,11 +151,11 @@ mod test {
     };
     use patina::{
         component::service::uefi_services::{
-            controller_driver::{ControllerDriverRef, install_controller_driver},
-            event::MockEventServices,
+            driver_model::controller_driver::{ControllerDriverRef, install_controller_driver},
+            event::MockEventServicesBackend,
             handle::Handle,
-            protocol::{MockProtocolServices, ProtocolPtr},
-            timer_event::MockTimerEventServices,
+            protocol::{MockProtocolServicesBackend, ProtocolPtr},
+            timer_event::MockTimerEventServicesBackend,
         },
         vendor_protocols::hid_io::{HID_IO_PROTOCOL_GUID, HidIoProtocol},
     };
@@ -339,14 +339,18 @@ mod test {
 
     fn install(
         usb: &Usb,
-        configure: impl FnOnce(&mut MockProtocolServices, &mut MockEventServices, &mut MockTimerEventServices),
+        configure: impl FnOnce(
+            &mut MockProtocolServicesBackend,
+            &mut MockEventServicesBackend,
+            &mut MockTimerEventServicesBackend,
+        ),
     ) -> Harness {
         let binding = Rc::new(Cell::new(ptr::null_mut()));
         let hid = Rc::new(Cell::new(ptr::null()));
         let closes = Rc::new(Cell::new(0));
-        let mut protocols = MockProtocolServices::new();
-        let mut events = MockEventServices::new();
-        let mut timers = MockTimerEventServices::new();
+        let mut protocols = MockProtocolServicesBackend::new();
+        let mut events = MockEventServicesBackend::new();
+        let mut timers = MockTimerEventServicesBackend::new();
         let observed = binding.clone();
         protocols.expect_register_agent().returning(|| Ok(handle(1)));
         protocols.expect_image_handle().returning(|| handle(3));
@@ -381,12 +385,12 @@ mod test {
             Ok(patina::component::service::uefi_services::event::Event::from_raw(0x42usize as *mut c_void).unwrap())
         });
         timers.expect_set_timer().returning(|_, _| Ok(()));
-        let protocols: Service<dyn ProtocolServices> = Service::mock(Box::new(protocols));
+        let protocols = ProtocolServices::mock(protocols);
         let tpl = crate::test_stubs::mock_tpl_services();
         let driver = install_controller_driver(
-            protocols,
-            tpl,
-            UsbHidDriver::new(protocols, Service::mock(Box::new(events)), Service::mock(Box::new(timers)), tpl),
+            protocols.clone(),
+            tpl.clone(),
+            UsbHidDriver::new(protocols, EventServices::mock(events), TimerEventServices::mock(timers), tpl),
         )
         .unwrap();
         Harness { driver, binding, hid, closes }
