@@ -15,13 +15,13 @@ workspace = true
 
 [dependencies]
 log = { version = "0.4", default-features = false }
-patina = { version = ">=24, <25", features = ["alloc"] }
+patina = { version = ">=25, <26", features = ["alloc"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 
 [dev-dependencies]
-patina = { version = ">=24, <25", features = ["mockall"] }
-patina_dxe_core = ">=24, <25"
-patina_ffs_extractors = ">=24, <25"
+patina = { version = ">=25, <26", features = ["mockall"] }
+patina_dxe_core = ">=25, <26"
+patina_ffs_extractors = ">=25, <26"
 
 [features]
 std = ["patina/std"]

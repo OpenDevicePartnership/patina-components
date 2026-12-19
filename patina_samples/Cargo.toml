@@ -15,7 +15,7 @@ workspace = true
 
 [dependencies]
 log = { version = "0.4", default-features = false }
-patina = { version = ">=24, <25", features = ["alloc"] }
+patina = { version = ">=25, <26", features = ["alloc"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 
 [features]

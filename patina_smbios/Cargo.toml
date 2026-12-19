@@ -17,14 +17,14 @@ workspace = true
 bitfield-struct = "0.13"
 log = { version = "0.4", default-features = false }
 mockall = { version = "0.15.0", optional = true }
-patina = { version = ">=24, <25", features = ["alloc"] }
-patina_macro = ">=24, <25"
+patina = { version = ">=25, <26", features = ["alloc"] }
+patina_macro = ">=25, <26"
 zerocopy = { version = "0.8", features = ["derive"] }
 
 [dev-dependencies]
 mockall = "0.15.0"
-patina = { version = ">=24, <25", features = ["mockall"] }
-patina_dxe_core = ">=24, <25"
+patina = { version = ">=25, <26", features = ["mockall"] }
+patina_dxe_core = ">=25, <26"
 
 [features]
 mockall = ["dep:mockall", "std"]
