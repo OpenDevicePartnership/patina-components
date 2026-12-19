@@ -1,6 +1,6 @@
 [package]
 name = "patina_mm"
-version = "0.0.0"
+version = "24.8.0"
 rust-version = "1.95"
 repository.workspace = true
 license.workspace = true
@@ -16,14 +16,14 @@ workspace = true
 [dependencies]
 log = { version = "0.4", default-features = false }
 mockall = { version = "0.15.0", optional = true }
-patina = { version = "24.7.2", features = ["alloc"] }
+patina = { version = ">=24, <25", features = ["alloc"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 
 [dev-dependencies]
 env_logger = "0.11"
 mockall = "0.15.0"
-patina = { version = "24.7.2", features = ["mockall"] }
-patina_dxe_core = "24.7.2"
+patina = { version = ">=24, <25", features = ["mockall"] }
+patina_dxe_core = ">=24, <25"
 
 [features]
 mockall = ["dep:mockall", "std"]
