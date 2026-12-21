@@ -1,7 +1,7 @@
 [package]
 name = "patina_usb_hid"
 description = "USB HID driver that produces the HidIo protocol as a Patina component."
-version = "0.2.0"
+version = "0.3.0"
 readme = "README.md"
 license.workspace = true
 edition.workspace = true

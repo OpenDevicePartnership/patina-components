@@ -2,6 +2,11 @@
 
 ## Since Last Release
 
+## 0.3.0
+
+- Updated the `patina` dependency to version 25.
+- Migrated `UsbHidComponent` and `UsbHidDriver` to Patina 25's UEFI service facades and `uefi_services::driver_model`.
+
 ## 0.2.0
 
 - Access UEFI definitions through `patina::standard::efi` instead of depending directly on `r-efi`.
