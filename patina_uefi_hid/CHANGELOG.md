@@ -2,6 +2,13 @@
 
 ## Since Last Release
 
+## 0.4.0
+
+- Updated the `patina` dependency to version 25.
+- Migrated `UefiHidComponent`, `HidDriver`, and the keyboard and pointer handlers to Patina 25's UEFI service facades,
+  `uefi_services::driver_model`, and owned protocol registrations (`InstalledProtocol`).
+- Removed the `Copy` impl from `HidServices` to match `Arc`-backed `Service<T>` handles (`HidServices` is still `Clone`).
+
 ## 0.3.0
 
 - Access UEFI definitions through `patina::standard::efi` instead of depending directly on `r-efi`.

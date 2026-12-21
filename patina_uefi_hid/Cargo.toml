@@ -1,7 +1,7 @@
 [package]
 name = "patina_uefi_hid"
 description = "UEFI HID (Human Interface Device) support as a Patina component."
-version = "0.3.0"
+version = "0.4.0"
 readme = "README.md"
 license.workspace = true
 edition.workspace = true
