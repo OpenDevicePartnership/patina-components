@@ -1,6 +1,6 @@
 [package]
 name = "patina_pcd"
-version = "24.7.3"
+version = "25.0.0"
 rust-version = "1.95"
 repository.workspace = true
 license.workspace = true
