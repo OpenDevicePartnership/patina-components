@@ -27,3 +27,4 @@ scroll = { version = "0.13", default-features = false, features = ["derive"] }
 [dev-dependencies]
 mockall = { version = "0.15.0" }
 patina = { version = ">=25, <26", features = ["mockall"] }
+patina_dxe_core = { version = ">=25, <26" }

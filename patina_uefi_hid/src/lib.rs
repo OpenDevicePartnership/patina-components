@@ -1,15 +1,9 @@
-//! UEFI HID - Human Interface Device support as a Patina component.
-//!
-//! This crate provides a Patina component that consumes the HidIo protocol and
-//! produces UEFI input protocols (SimpleTextInput, SimpleTextInputEx,
-//! AbsolutePointer) for keyboard and pointer HID devices.
-//!
-//! ## License
-//!
-//! Copyright (c) Microsoft Corporation.
-//!
-//! SPDX-License-Identifier: Apache-2.0
-//!
+#![doc = include_str!("../README.md")]
+#![doc = concat!(
+    "## License\n\n",
+    "Copyright (c) Microsoft Corporation.\n\n",
+    "SPDX-License-Identifier: Apache-2.0"
+)]
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 #![cfg_attr(coverage, feature(coverage_attribute))]
 
