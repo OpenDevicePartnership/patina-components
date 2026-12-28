@@ -1,14 +1,9 @@
-//! USB HID Driver — produces the HidIo protocol on USB HID devices.
-//!
-//! This crate implements a UEFI Driver Binding that consumes the USB IO protocol
-//! and produces the HidIo protocol for each USB HID device it manages.
-//!
-//! ## License
-//!
-//! Copyright (c) Microsoft Corporation.
-//!
-//! SPDX-License-Identifier: Apache-2.0
-//!
+#![doc = include_str!("../README.md")]
+#![doc = concat!(
+    "## License\n\n",
+    "Copyright (c) Microsoft Corporation.\n\n",
+    "SPDX-License-Identifier: Apache-2.0"
+)]
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 #![cfg_attr(coverage, feature(coverage_attribute))]
 
