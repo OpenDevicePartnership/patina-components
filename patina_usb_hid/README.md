@@ -1,6 +1,6 @@
 # USB HID
 
-[Changelog](CHANGELOG.md)
+[Changelog](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_usb_hid/CHANGELOG.md)
 
 ## Overview
 
@@ -48,11 +48,15 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 To include `patina_usb_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add `patina_usb_hid = "0.2.0"` as a dependency to the binary crate's `Cargo.toml`.
+1. Add `patina_usb_hid = "0.3.0"` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
    ```rust
+   use patina_dxe_core::{Add, Component, ComponentInfo};
+
+   struct MyPlatform;
+
    impl ComponentInfo for MyPlatform {
        fn components(mut add: Add<Component>) {
            // ...other components...
@@ -62,8 +66,8 @@ in the platform's `ComponentInfo` implementation.
    ```
 
 The driver binding will automatically attach to any controller that exposes the USB IO protocol with a HID interface
-class. A HidIo consumer (e.g. [`patina_uefi_hid`](../patina_uefi_hid)) must be present in the platform firmware for the produced
-HidIo protocol to be functional.
+class. A HidIo consumer (e.g. [`patina_uefi_hid`](https://docs.rs/patina_uefi_hid)) must be
+present in the platform firmware for the produced HidIo protocol to be functional.
 
 ## Testing
 
