@@ -1,6 +1,6 @@
 # UEFI HID
 
-[Changelog](CHANGELOG.md)
+[Changelog](https://github.com/OpenDevicePartnership/patina-components/blob/main/patina_uefi_hid/CHANGELOG.md)
 
 ## Overview
 
@@ -62,11 +62,15 @@ Key crate dependencies (see `Cargo.toml` for the full list):
 To include `patina_uefi_hid` in a Patina binary, add the crate as a dependency and register the component
 in the platform's `ComponentInfo` implementation.
 
-1. Add `patina_uefi_hid = "0.3.0"` as a dependency to the binary crate's `Cargo.toml`.
+1. Add `patina_uefi_hid = "0.4.0"` as a dependency to the binary crate's `Cargo.toml`.
 
 2. Register the component in the `components` function:
 
    ```rust
+   use patina_dxe_core::{Add, Component, ComponentInfo};
+
+   struct MyPlatform;
+
    impl ComponentInfo for MyPlatform {
        fn components(mut add: Add<Component>) {
            // ...other components...
@@ -94,7 +98,13 @@ Surface and Button switches), the driver reads the current report first and leav
 if that read fails. Mouse and Touchpad collection reports are handled in either mode, so input continues if a
 device rejects or ignores the request. The mode is not restored when the driver stops.
 
+Add `configs` to the same `ComponentInfo` implementation:
+
 ```rust
+use patina_dxe_core::{Add, ComponentInfo, Config};
+
+struct MyPlatform;
+
 impl ComponentInfo for MyPlatform {
     fn configs(mut add: Add<Config>) {
         add.config(patina_uefi_hid::UefiHidConfig {
@@ -109,7 +119,7 @@ impl ComponentInfo for MyPlatform {
 The `ctrl-alt-del` feature is enabled by default. To disable it:
 
 ```toml
-patina_uefi_hid = { path = "../components/patina_uefi_hid", default-features = false }
+patina_uefi_hid = { version = "0.4.0", default-features = false }
 ```
 
 The `WaitForKey` (SimpleTextIn), `WaitForKeyEx` (SimpleTextInEx), and `WaitForInput` (AbsolutePointer)
